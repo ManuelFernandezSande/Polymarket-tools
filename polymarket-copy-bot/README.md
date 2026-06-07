@@ -105,7 +105,7 @@ Esto es lo más importante y donde se gana o se pierde. No vale copiar a cualqui
 ## Lo que este bot NO hace
 
 - **No vende.** Si la cuenta que sigues cierra su posición, el bot no lo copia. Solo copia entradas.
-- **No recoge las ganancias** automáticamente cuando un mercado se resuelve a tu favor (eso se hace con otro script aparte).
+- **No recoge las ganancias** automáticamente cuando un mercado se resuelve a tu favor (eso se hace activando una opcion en tu cuenta de polymarket).
 - No tiene pantalla bonita ni gráficas: todo va al registro de texto.
 
 ## Un par de detalles técnicos que conviene saber
