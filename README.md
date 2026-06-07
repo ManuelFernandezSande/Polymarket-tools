@@ -27,7 +27,7 @@ Ambas en Python.
 
 ## 🔍 [polymarket-arb-scanner](./polymarket-arb-scanner)
 
-Un buscador de **"dinero gratis" matemático** (arbitraje).
+Un buscador de **"dinero gratis" matemático** (arbitraje). Importante aclarar que solo lo busca, no es un generador de dinero gratis; y cuando lo encuentra, suele ser a largo plazo y para ganar un porcentaje muy bajo del dinero invertido.
 
 A veces, en una votación con varios candidatos, los precios se descuadran de tal forma que comprando un poquito de todos los resultados garantizas ganar pase lo que pase. Esta herramienta rastrea esos descuadres y mide cuánto duran, para saber si darían tiempo a aprovecharlos.
 
