@@ -85,7 +85,7 @@ screen -dmS paper     bash -lc "python paper_trader.py"
 
 ## Cosas a tener en cuenta
 
-- **Si estás fuera de EEUU**, Polymarket puede bloquear parte de las consultas (las del historial de operaciones). Si ves que el archivo `trades.csv` se queda vacío, necesitarás un proxy residencial (hay servicios por unos 5 $/mes); se configura en el `.env`.
+- **Si lo corres en un servidor en la nube**, Polymarket puede bloquear parte de las consultas (las del historial de operaciones), porque rechaza las IPs de centros de datos. Si ves que el archivo `trades.csv` se queda vacío, necesitarás un proxy residencial (hay servicios por unos 5 $/mes); se configura en el `.env`. Desde tu propio ordenador en casa no hace falta.
 - **El simulador no es perfecto.** Da por hecho que tu orden se llena al precio que ve en ese instante. En la realidad, entre que ves el precio y tu orden llega, puede haberse movido un poco. Para medir ese desfase, lo ideal es comparar el simulador con un bot real funcionando a la vez.
 - **A veces Polymarket tarda horas en confirmar oficialmente quién ganó** un mercado. Mientras tanto, se puede deducir el ganador mirando el último precio: si el "sí" cerró muy alto, ganó el sí.
 

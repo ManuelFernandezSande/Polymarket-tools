@@ -41,7 +41,7 @@ El máximo por mercado son 4 $. Si dos cuentas que sigues apuestan a lo mismo, l
 - Una cuenta en Polymarket con saldo (USDC.e).
 - Las claves de acceso a la API de Polymarket (se generan con una utilidad incluida).
 - Un acceso a la red Polygon (Alchemy tiene un plan gratis que sirve).
-- Si estás fuera de EEUU: un proxy residencial (ver más abajo por qué).
+- Solo si vas a dejarlo en un servidor en la nube: un proxy residencial (ver más abajo por qué). Desde tu propio PC en casa no hace falta.
 
 ## Puesta en marcha
 
@@ -86,7 +86,9 @@ A partir de ahí, en el archivo `bot.log` verás todo lo que detecta y cada apue
 
 ## Dejarlo funcionando solo
 
-Las cuentas buenas apuestan a cualquier hora, así que lo suyo es dejar el bot corriendo en un servidor barato (una VM) las 24 horas. Aquí entra un detalle importante: **Polymarket bloquea las conexiones que vienen de servidores normales** (centros de datos). Tienes dos salidas: o usas un servidor en EEUU, o contratas un "proxy residencial" (una conexión que aparenta venir de una casa normal; hay servicios por unos 5 $/mes).
+Las cuentas buenas apuestan a cualquier hora, así que lo suyo es dejar el bot corriendo en un servidor barato (una VM) las 24 horas. Aquí entra un detalle importante: **Polymarket bloquea las conexiones que vienen de servidores en la nube** (las IPs de los centros de datos como Hetzner, AWS, Google Cloud, etc., porque las asocia a bots). Desde tu casa no pasa nada, pero desde un servidor alquilado la conexión se rechaza.
+
+La solución es un **"proxy residencial"**: un servicio que hace que tu servidor en la nube aparente conectarse desde una casa normal (hay opciones por unos 5 $/mes). No es nada turbio, es lo habitual para que un bot en la nube no parezca un bot. Si en vez de un servidor dejas el bot corriendo en tu propio ordenador, no necesitas nada de esto.
 
 Para dejarlo en segundo plano en la VM:
 
@@ -111,7 +113,7 @@ Esto es lo más importante y donde se gana o se pierde. No vale copiar a cualqui
 ## Un par de detalles técnicos que conviene saber
 
 - Polymarket cambió su sistema de órdenes a finales de abril de 2026. Por eso este bot usa la librería `py-clob-client-v2` y no la antigua, que ya no funciona.
-- Lo del proxy residencial no es opcional si estás fuera de EEUU: sin él, Polymarket rechaza las órdenes.
+- El proxy residencial solo hace falta si ejecutas el bot en un servidor en la nube (IP de centro de datos, que Polymarket rechaza). Desde tu propio PC en casa no necesitas ninguno. Aparte de esto, ten en cuenta que Polymarket no está disponible para residentes de EEUU por motivos legales.
 
 ## Aviso
 

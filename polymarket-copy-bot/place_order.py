@@ -9,8 +9,9 @@ Polymarket migro a CLOB V2 el 2026-04-28. El SDK antiguo py-clob-client firma
 con dominio EIP-712 viejo y la API V2 lo rechaza (order_version_mismatch),
 por lo que aqui se usa py-clob-client-v2.
 
-Si tu IP esta geobloqueada (datacenters fuera de EEUU lo estan), configura
-HTTP_PROXY/HTTPS_PROXY o un proxy residencial en el .env (PROXY_URL).
+Polymarket bloquea las IPs de centros de datos (servidores en la nube). Si lo
+ejecutas en un servidor alquilado, configura un proxy residencial en el .env
+(PROXY_URL). Desde un PC normal en casa no hace falta.
 """
 import os
 import sys
