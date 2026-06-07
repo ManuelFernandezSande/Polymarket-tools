@@ -45,7 +45,7 @@
              dur="12s" repeatCount="indefinite"/>
   </path>
 
-  <!-- linea: se dibuja lento (0-58% del ciclo = ~3.5s), se mantiene, y se retrae al final -->
+  <!-- linea: se dibuja lento (0-58% del ciclo), se mantiene, y se retrae al final -->
   <path d="M40,320 L130,300 L220,310 L310,250 L400,265 L490,185 L580,205 L670,115 L750,72"
         fill="none" stroke="url(#line)" stroke-width="3.5"
         stroke-linejoin="round" stroke-linecap="round"

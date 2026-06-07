@@ -12,7 +12,7 @@ Son tres proyectos independientes. Cada uno tiene su propia carpeta y su propio 
 
 Un bot que **vigila las apuestas de otras personas y las copia automáticamente**.
 
-La idea es sencilla: hay cuentas en Polymarket que ganan dinero de forma consistente. En vez de intentar adivinar tú, el bot detecta cuándo una de esas cuentas hace una apuesta y hace la misma con tu dinero, al instante. Tú eliges a quién seguir.
+La idea es sencilla: hay cuentas en Polymarket que ganan dinero de forma consistente. En vez de intentar adivinar tú, el bot detecta cuándo una de esas cuentas hace una apuesta y hace la misma con tu dinero, al instante. Tú eliges a quién seguir. Es MUY IMPORTANTE seleccionar bien la cuenta a seguir. Este bot esta hecho para seguir cuentas que hacen buy-and-hold, es decir, compran las acciones y esperan al resultado de las apuestas, no venden las acciones cuando suben de precio.
 
 Está hecho en Java (para vigilar) y Python (para apostar).
 
@@ -27,7 +27,7 @@ Ambas en Python.
 
 ## 🔍 [polymarket-arb-scanner](./polymarket-arb-scanner)
 
-Un buscador de **"dinero gratis" matemático** (arbitraje).
+Un buscador de **"dinero gratis" matemático** (arbitraje). Importante aclarar que solo lo busca, no es un generador de dinero gratis; y cuando lo encuentra, suele ser a largo plazo y para ganar un porcentaje muy bajo del dinero invertido.
 
 A veces, en una votación con varios candidatos, los precios se descuadran de tal forma que comprando un poquito de todos los resultados garantizas ganar pase lo que pase. Esta herramienta rastrea esos descuadres y mide cuánto duran, para saber si darían tiempo a aprovecharlos.
 
