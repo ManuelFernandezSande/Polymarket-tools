@@ -12,7 +12,7 @@ Son tres proyectos independientes. Cada uno tiene su propia carpeta y su propio 
 
 Un bot que **vigila las apuestas de otras personas y las copia automáticamente**.
 
-La idea es sencilla: hay cuentas en Polymarket que ganan dinero de forma consistente. En vez de intentar adivinar tú, el bot detecta cuándo una de esas cuentas hace una apuesta y hace la misma con tu dinero, al instante. Tú eliges a quién seguir.
+La idea es sencilla: hay cuentas en Polymarket que ganan dinero de forma consistente. En vez de intentar adivinar tú, el bot detecta cuándo una de esas cuentas hace una apuesta y hace la misma con tu dinero, al instante. Tú eliges a quién seguir. Es MUY IMPORTANTE seleccionar bien la cuenta a seguir. Este bot esta hecho para seguir cuentas que hacen buy-and-hold, es decir, compran las acciones y esperan al resultado de las apuestas, no venden las acciones cuando suben de precio.
 
 Está hecho en Java (para vigilar) y Python (para apostar).
 
