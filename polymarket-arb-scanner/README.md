@@ -1,0 +1,77 @@
+# Polymarket Arb Scanner
+
+Un buscador de "dinero gratis" matemático en Polymarket. No apuesta: solo encuentra las oportunidades y mide cuánto duran, para saber si darían tiempo a aprovecharlas.
+
+## Qué es esto del arbitraje
+
+Imagina una votación con varios candidatos donde solo puede ganar uno. En Polymarket cada candidato tiene su propio mini-mercado de "¿ganará este? sí / no".
+
+Como solo gana uno, si sumas el precio del "sí" de todos los candidatos, debería dar más o menos 1 (el 100% de las probabilidades repartidas). Pero a veces, porque la gente compra cada candidato por su lado y nadie cuadra las cuentas, esa suma baja a, digamos, 0,95.
+
+Cuando eso pasa, hay una jugada redonda: compras un poco del "sí" de **todos** los candidatos. Te gastas 0,95, y como uno de ellos va a ganar sí o sí, ese te paga 1. Ganas la diferencia **pase lo que pase**, sin adivinar nada.
+
+Ahora bien, Polymarket cobra una comisión (alrededor del 3%). Así que la jugada solo merece la pena de verdad cuando el descuadre es mayor del 5%.
+
+## Qué hace el programa
+
+Cada pocos segundos:
+
+1. Pide a Polymarket la lista de votaciones activas.
+2. Se queda solo con las de "un único ganador" (elecciones, campeonatos...) y descarta las que parecen oportunidades pero no lo son (ahora lo explico).
+3. Suma los precios de cada una.
+4. Si la suma está lo bastante por debajo de 1, lo apunta. Y se queda mirándolo unos segundos para ver **cuánto tiempo dura** la oportunidad antes de desaparecer.
+
+Todo lo que encuentra lo guarda en `arb_opps.csv`.
+
+## Cuidado con las falsas oportunidades
+
+No todos los mercados con varios resultados valen. Hay muchos que parecen una oportunidad pero no lo son, por ejemplo:
+
+- "¿El precio cerrará por encima de 5? ¿Por encima de 10? ¿Por encima de 15?" — Aquí pueden ganar varios a la vez (si pasa de 15, también pasó de 10 y de 5). La suma baja de 1 de forma normal, no es ninguna ganga.
+- "¿Lanzará el producto antes de marzo? ¿Antes de junio? ¿Antes de septiembre?" — Lo mismo.
+
+La primera versión de este programa, sin filtro, encontró **1.197 "oportunidades" en una hora**, casi todas falsas de este tipo. Por eso ahora filtra y se queda solo con las votaciones donde de verdad gana uno solo.
+
+## Lo que descubrí usándolo (importante)
+
+Lo monté con la esperanza de encontrar dinero fácil. La realidad fue menos bonita y conviene que la sepas antes de ilusionarte:
+
+**Encontrar la oportunidad es la parte fácil. Aprovecharla es donde se pierde casi todo el dinero teórico.** Estos son los problemas reales:
+
+- **Te quedas a medias.** Tienes que comprar todos los candidatos a la vez. Si compras unos y los otros se te escapan, ya no tienes la jugada segura, tienes una apuesta normal.
+- **El precio que ves no es el que pagas.** Para cuando tu orden llega, puede haber cambiado.
+- **Poca cantidad disponible.** Muchas veces solo puedes comprar por valor de unos pocos dólares antes de que el precio se dispare.
+- **El dinero se queda atascado meses.** Una votación electoral no se resuelve hasta el día de las elecciones. Tu dinero queda inmovilizado hasta entonces.
+- **Si la oportunidad es enorme, suele ser mentira.** Los descuadres muy grandes casi siempre son órdenes viejas que alguien dejó puestas y olvidó; cuando intentas aprovecharlas, ya no están.
+- **Hay bots mucho más rápidos que tú.** Si una oportunidad fuera buena de verdad, probablemente otro la pille antes.
+
+Por eso este programa solo **mira y mide**, no apuesta. La idea es que recojas datos unos días y decidas con cifras en la mano si de verdad hay algo aprovechable o no.
+
+## Puesta en marcha
+
+```bash
+git clone https://github.com/<tu_usuario>/polymarket-arb-scanner.git
+cd polymarket-arb-scanner
+pip install -r requirements.txt
+python arb_scanner.py
+```
+
+Para dejarlo corriendo solo en un servidor:
+
+```bash
+screen -dmS arb bash -lc "python arb_scanner.py"
+```
+
+## Cómo leer los resultados
+
+Después de un día, mira el archivo `arb_opps.csv` y fíjate en:
+
+- **Cuántas oportunidades aparecen al día.** Si son menos de cinco, no da para vivir de esto.
+- **Cuántas tienen más de un 5% de margen.** Las que de verdad dejan beneficio después de comisiones.
+- **Cuánto duran.** Si desaparecen en menos de dos segundos, tu conexión no llegará a tiempo.
+
+Si ves bastantes oportunidades con buen margen y que duran lo suficiente, quizá merezca la pena dar el paso de construir un programa que apueste de verdad. Si no, mejor dedicar el esfuerzo a otra cosa.
+
+## Aviso
+
+Lo que este buscador encuentra **no es lo que ganarías de verdad**. Entre la teoría y la práctica se suele esfumar la mitad o más del beneficio por todo lo explicado arriba. Si algún día pasas a apostar de verdad, empieza con cantidades mínimas. Sin garantías.

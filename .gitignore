@@ -1,0 +1,28 @@
+# Secrets / config local
+.env
+*.key
+*.pem
+
+# Datos generados
+data/
+*.csv
+*.log
+
+# Build Java
+target/
+*.class
+dependency-reduced-pom.xml
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.egg-info/
+
+# IDE / OS
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db

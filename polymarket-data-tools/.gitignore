@@ -1,0 +1,21 @@
+# Secrets / config local
+.env
+
+# Datos generados
+data/
+*.csv
+*.log
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.egg-info/
+
+# IDE / OS
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db

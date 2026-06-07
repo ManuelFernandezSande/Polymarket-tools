@@ -1,0 +1,19 @@
+# Secrets / config local
+.env
+
+# Datos generados
+data/
+*.csv
+*.log
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
