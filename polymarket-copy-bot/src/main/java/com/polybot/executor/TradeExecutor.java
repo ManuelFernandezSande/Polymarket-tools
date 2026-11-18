@@ -20,9 +20,10 @@ public class TradeExecutor {
     // Tolerancia maxima de precio: pagar hasta 1 cent mas del precio detectado
     private static final double PRICE_TOLERANCE_CENTS = 1.0;
 
-    // Umbrales progresivos: al cruzar cada umbral, apostamos $3 mas
-    private static final double[] THRESHOLDS = { 20_000, 40_000, 50_000, 60_000 };
-    private static final double BET_PER_THRESHOLD = 3.0;
+    // Umbrales progresivos: lo que lleva apostado la cuenta seguida en un mercado (THRESHOLDS)
+    // y lo que llevamos apostado nosotros en total al cruzar cada nivel (TARGET_TOTALS)
+    private static final double[] THRESHOLDS    = { 500, 2_000, 5_000, 20_000 };
+    private static final double[] TARGET_TOTALS = { 1.0,   2.0,   3.0,    4.0 };
 
     private final BotConfig config;
     private final TradeLogger tradeLogger;
@@ -65,7 +66,7 @@ public class TradeExecutor {
             return;
         }
 
-        // Apostar la diferencia (siempre $3 al cruzar un umbral)
+        // Apostar la diferencia hasta el total del nuevo tramo
         double increment = targetBet - totalAlreadyBet;
         alreadyBet.put(betKey, targetBet);
 
@@ -78,7 +79,7 @@ public class TradeExecutor {
         }
 
         String accion = trade.getSide() == DetectedTrade.Side.YES ? "COMPRA" : "VENTA";
-        int thresholdsCrossed = (int) (targetBet / BET_PER_THRESHOLD);
+        int thresholdsCrossed = countThresholdsCrossed(totalAccumulated);
 
         tradeLogger.log(trade, increment);
 
@@ -119,20 +120,28 @@ public class TradeExecutor {
 
     /**
      * Calcula cuanto deberiamos haber apostado EN TOTAL segun el acumulado de ellos.
-     * Cada umbral cruzado suma $3.
-     *   >= $20K -> $3
-     *   >= $40K -> $6
-     *   >= $50K -> $9
-     *   >= $60K -> $12
+     * Devuelve el TARGET_TOTALS del umbral mas alto cruzado.
+     *   >= $500    -> $1 total
+     *   >= $2.000  -> $2 total
+     *   >= $5.000  -> $3 total
+     *   >= $20.000 -> $4 total
      */
     private double calculateTargetBet(double theirTotalUsdc) {
         double target = 0;
-        for (double threshold : THRESHOLDS) {
-            if (theirTotalUsdc >= threshold) {
-                target += BET_PER_THRESHOLD;
+        for (int i = 0; i < THRESHOLDS.length; i++) {
+            if (theirTotalUsdc >= THRESHOLDS[i]) {
+                target = TARGET_TOTALS[i];
             }
         }
         return target;
+    }
+
+    private int countThresholdsCrossed(double theirTotalUsdc) {
+        int count = 0;
+        for (double threshold : THRESHOLDS) {
+            if (theirTotalUsdc >= threshold) count++;
+        }
+        return count;
     }
 
     private void submitOrderViaPython(DetectedTrade trade, double ourBetUsdc, double priceCents) {

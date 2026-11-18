@@ -19,37 +19,42 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Monitoriza eventos OrderFilled del contrato CTF Exchange de Polymarket.
+ * Monitoriza eventos OrderFilled de los exchanges de Polymarket en Polygon.
  *
- * CAMBIO CLAVE: En vez de filtrar por tx.getFrom() (que era el relayer, no el usuario),
- * ahora escuchamos el evento OrderFilled que contiene el campo 'maker' = wallet real del usuario.
+ * En vez de filtrar por tx.getFrom() (que es el relayer, no el usuario), escuchamos
+ * el evento OrderFilled, que lleva las wallets reales de maker y taker como topics.
  *
  * Estructura del evento OrderFilled:
- *   event OrderFilled(
- *     bytes32 indexed orderHash,   <- topic[1]
- *     address indexed maker,       <- topic[2] ← AQUI está la wallet del usuario
- *     address indexed taker,       <- topic[3]
- *     uint256 makerAssetId,        <- data[0]
- *     uint256 takerAssetId,        <- data[1]
- *     uint256 makerAmountFilled,   <- data[2]
- *     uint256 takerAmountFilled,   <- data[3]
- *     uint256 fee                  <- data[4]
- *   )
+ *   topic[1] = orderHash (indexed)
+ *   topic[2] = maker     (indexed)
+ *   topic[3] = taker     (indexed)
+ *   data[0]  = makerAssetId
+ *   data[1]  = takerAssetId
+ *   data[2]  = makerAmountFilled
+ *   data[3]  = takerAmountFilled
+ *   ...
+ * assetId == 0 significa USDC (colateral); cualquier otro valor es el token de un outcome.
+ *
+ * La wallet que copiamos puede aparecer como maker o como taker (una compra que cruza
+ * el libro suele aparecer como taker), asi que se comprueban los dos lados.
  */
 public class WalletMonitor {
 
     private static final Logger log = LoggerFactory.getLogger(WalletMonitor.class);
 
-    // Contratos de Polymarket en Polygon
+    // Contratos de Polymarket en Polygon que emiten OrderFilled.
+    // EXCHANGE_V2: exchange vigente desde la migracion a CLOB V2 (2026-04-28).
+    // Los otros dos son los exchanges V1; se mantienen por compatibilidad (inocuo si ya no emiten).
+    private static final String EXCHANGE_V2       = "0xe111180000d2663c0091e4f400237545b87b996b";
     private static final String CTF_EXCHANGE      = "0x4bFb41d5B3570DeFd03C39a9A4D8dE6Bd8B8982E";
     private static final String NEG_RISK_EXCHANGE = "0xC5d563A36AE78145C45a50134d48A1215220f80a";
 
-    // Topic del evento OrderFilled = keccak256("OrderFilled(bytes32,address,address,uint256,uint256,uint256,uint256,uint256)")
-    private static final String ORDER_FILLED_TOPIC =
-            "0xd0a08e8c493f9c94f29311604c9de1b4e8c8d4c06c0d1d3d0f1d0c0b0a09080";
-
-    // Topic correcto del evento OrderFilled (calculado del ABI real)
-    private static final String ORDER_FILLED_TOPIC_REAL =
+    // Topic del evento OrderFilled del exchange V2 (verificado con transacciones reales).
+    private static final String ORDER_FILLED_TOPIC_V2 =
+            "0xd543adfd945773f1a62f74f0ee55a5e3b9b1a28262980ba90b1a89f2ea84d8ee";
+    // Topic del evento OrderFilled de los exchanges V1 =
+    // keccak256("OrderFilled(bytes32,address,address,uint256,uint256,uint256,uint256,uint256)")
+    private static final String ORDER_FILLED_TOPIC_V1 =
             "0xd0a08e8c493f9c94f29311604c9de1b4e8c8d4c06bd0c789af57f2d65bfec0f6";
 
     private final BotConfig        config;
@@ -76,7 +81,6 @@ public class WalletMonitor {
         BigInteger lastBlock = web3j.ethBlockNumber().send().getBlockNumber();
 
         // Polling: cada 6s consultamos bloque actual + logs del rango nuevo
-        // ~3 llamadas por ciclo (1 ethBlockNumber + 2 ethGetLogs) = ~43K/dia vs ~130K antes
         while (running) {
             try {
                 BigInteger currentBlock = web3j.ethBlockNumber().send().getBlockNumber();
@@ -105,14 +109,15 @@ public class WalletMonitor {
     }
 
     private void processBlockRange(BigInteger from, BigInteger to) {
-        for (String contract : Arrays.asList(CTF_EXCHANGE, NEG_RISK_EXCHANGE)) {
+        for (String contract : Arrays.asList(EXCHANGE_V2, CTF_EXCHANGE, NEG_RISK_EXCHANGE)) {
+            String topic = EXCHANGE_V2.equals(contract) ? ORDER_FILLED_TOPIC_V2 : ORDER_FILLED_TOPIC_V1;
             try {
                 EthFilter filter = new EthFilter(
                         DefaultBlockParameter.valueOf(from),
                         DefaultBlockParameter.valueOf(to),
                         contract
                 );
-                filter.addSingleTopic(ORDER_FILLED_TOPIC_REAL);
+                filter.addSingleTopic(topic);
 
                 EthLog ethLog = web3j.ethGetLogs(filter).send();
                 List<EthLog.LogResult> logs = ethLog.getLogs();
@@ -132,26 +137,27 @@ public class WalletMonitor {
     private void processOrderFilledEvent(Log eventLog, String contract) {
         try {
             List<String> topics = eventLog.getTopics();
-            if (topics == null || topics.size() < 3) return;
+            if (topics == null || topics.size() < 4) return;
 
-            // topic[0] = hash del evento
-            // topic[1] = orderHash (indexed)
-            // topic[2] = maker (indexed) ← wallet real del usuario que apostó
-            // topic[3] = taker (indexed)
-
-            String makerRaw = topics.get(2);
             // Convertir de bytes32 a address (quitar los 12 bytes de padding)
+            String makerRaw = topics.get(2);
+            String takerRaw = topics.get(3);
             String maker = "0x" + makerRaw.substring(makerRaw.length() - 40);
-
-            // Comprobar si el maker es una de nuestras wallets objetivo
+            String taker = "0x" + takerRaw.substring(takerRaw.length() - 40);
             String makerLower = maker.toLowerCase();
-            boolean isTarget = config.getTargetWallets().stream()
+            String takerLower = taker.toLowerCase();
+
+            boolean targetIsMaker = config.getTargetWallets().stream()
                     .anyMatch(w -> w.toLowerCase().equals(makerLower));
+            boolean targetIsTaker = config.getTargetWallets().stream()
+                    .anyMatch(w -> w.toLowerCase().equals(takerLower));
 
-            if (!isTarget) return;
+            if (!targetIsMaker && !targetIsTaker) return;
 
-            // Parsear el evento para extraer detalles
-            DetectedTrade trade = parseOrderFilledEvent(eventLog, maker, contract);
+            String targetWallet = targetIsMaker ? maker : taker;
+
+            // Parsear desde el punto de vista de la wallet objetivo (maker o taker)
+            DetectedTrade trade = parseOrderFilledEvent(eventLog, targetWallet, targetIsMaker);
             if (trade != null) {
                 scheduleAndExecute(trade);
             }
@@ -161,21 +167,10 @@ public class WalletMonitor {
         }
     }
 
-    private DetectedTrade parseOrderFilledEvent(Log eventLog, String maker, String contract) {
+    private DetectedTrade parseOrderFilledEvent(Log eventLog, String targetWallet, boolean targetIsMaker) {
         try {
-            // Decodificar el campo data del evento
-            // data contiene (sin padding de 32 bytes cada uno):
-            // [0] makerAssetId  (uint256) = tokenId del activo del maker
-            // [1] takerAssetId  (uint256) = tokenId del activo del taker
-            // [2] makerAmountFilled (uint256)
-            // [3] takerAmountFilled (uint256)
-            // [4] fee (uint256)
-
             String data = eventLog.getData();
-            log.debug("Datos del evento (longitud {}): {}", data != null ? data.length() : 0, data);
-            if (data == null || data.length() < 2 + 5 * 64) return null;
-
-            // Eliminar "0x"
+            if (data == null || data.length() < 2 + 4 * 64) return null;
             String hex = data.startsWith("0x") ? data.substring(2) : data;
 
             BigInteger makerAssetId      = new BigInteger(hex.substring(0, 64), 16);
@@ -183,37 +178,39 @@ public class WalletMonitor {
             BigInteger makerAmountFilled = new BigInteger(hex.substring(128, 192), 16);
             BigInteger takerAmountFilled = new BigInteger(hex.substring(192, 256), 16);
 
-            // Si makerAssetId == 0, el maker paga USDC y recibe acciones (COMPRA)
-            // Si takerAssetId == 0, el maker recibe USDC y entrega acciones (VENTA)
-            boolean makerIsBuyer = makerAssetId.equals(BigInteger.ZERO);
+            // ¿La wallet objetivo COMPRA un outcome pagando USDC?
+            //  - si es maker: compra cuando makerAssetId == 0 (entrega USDC)
+            //  - si es taker: compra cuando takerAssetId == 0 (entrega USDC)
+            boolean targetBuys = targetIsMaker
+                    ? makerAssetId.equals(BigInteger.ZERO)
+                    : takerAssetId.equals(BigInteger.ZERO);
+
+            // Solo copiamos COMPRAS: el bot esta pensado para cuentas buy-and-hold.
+            // Las ventas se ignoran (en mercados NegRisk ademas aparecen patas de venta
+            // que son artefactos de conversion, no una decision de la cuenta).
+            if (!targetBuys) return null;
 
             String tokenId;
             double usdcAmount;
-            double priceCents;
-
-            if (makerIsBuyer) {
-                // Maker compra: paga USDC (makerAmount), recibe acciones (takerAmount)
-                tokenId   = takerAssetId.toString();
+            double shares;
+            if (targetIsMaker) {
+                // maker entrega USDC (makerAmount) y recibe el token (takerAsset/takerAmount)
+                tokenId    = takerAssetId.toString();
                 usdcAmount = makerAmountFilled.doubleValue() / 1_000_000.0;
-                double shares = takerAmountFilled.doubleValue() / 1_000_000.0;
-                priceCents = shares > 0 ? (usdcAmount / shares) * 100.0 : 50.0;
+                shares     = takerAmountFilled.doubleValue() / 1_000_000.0;
             } else {
-                // Maker vende: entrega acciones (makerAmount), recibe USDC (takerAmount)
-                tokenId   = makerAssetId.toString();
+                // taker entrega USDC (takerAmount) y recibe el token (makerAsset/makerAmount)
+                tokenId    = makerAssetId.toString();
                 usdcAmount = takerAmountFilled.doubleValue() / 1_000_000.0;
-                double shares = makerAmountFilled.doubleValue() / 1_000_000.0;
-                priceCents = shares > 0 ? (usdcAmount / shares) * 100.0 : 50.0;
+                shares     = makerAmountFilled.doubleValue() / 1_000_000.0;
             }
-
-            // COMPRA = makerIsBuyer, VENTA = !makerIsBuyer
-            // Usamos YES para COMPRA y NO para VENTA hasta tener API del mercado
-            DetectedTrade.Side side = makerIsBuyer ? DetectedTrade.Side.YES : DetectedTrade.Side.NO;
+            double priceCents = shares > 0 ? (usdcAmount / shares) * 100.0 : 50.0;
 
             return new DetectedTrade(
-                    maker,
+                    targetWallet,
                     "token:" + (tokenId.length() > 20 ? tokenId.substring(0, 20) + "..." : tokenId),
                     tokenId,
-                    side,
+                    DetectedTrade.Side.YES, // solo compras; la logica de venta no esta implementada
                     priceCents,
                     usdcAmount,
                     eventLog.getTransactionHash()

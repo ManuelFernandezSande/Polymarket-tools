@@ -10,7 +10,7 @@ Como solo gana uno, si sumas el precio del "sí" de todos los candidatos, deber�
 
 Cuando eso pasa, hay una jugada redonda: compras un poco del "sí" de **todos** los candidatos. Te gastas 0,95, y como uno de ellos va a ganar sí o sí, ese te paga 1. Ganas la diferencia **pase lo que pase**, sin adivinar nada.
 
-Ahora bien, Polymarket cobra una comisión (alrededor del 3%). Así que la jugada solo merece la pena de verdad cuando el descuadre es mayor del 5%.
+Ahora bien, Polymarket cobra comisión en algunos mercados, y su cuantía depende del mercado (compruébala antes de apostar). Por eso el programa solo apunta descuadres de más del 3% por defecto, y en la práctica la jugada solo merece la pena de verdad cuando el descuadre es bastante mayor que la comisión, digamos de más del 5%.
 
 ## Qué hace el programa
 
@@ -50,8 +50,8 @@ Por eso este programa solo **mira y mide**, no apuesta. La idea es que recojas d
 ## Puesta en marcha
 
 ```bash
-git clone https://github.com/<tu_usuario>/polymarket-arb-scanner.git
-cd polymarket-arb-scanner
+git clone https://github.com/ManuelFernandezSande/Polymarket-tools.git
+cd Polymarket-tools/polymarket-arb-scanner
 pip install -r requirements.txt
 python arb_scanner.py
 ```

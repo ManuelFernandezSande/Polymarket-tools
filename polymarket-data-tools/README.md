@@ -45,8 +45,8 @@ Puedes lanzar varios simuladores a la vez con distintas reglas (por ejemplo, uno
 **1. Descarga e instala lo necesario** (solo dos librerías de Python):
 
 ```bash
-git clone https://github.com/<tu_usuario>/polymarket-data-tools.git
-cd polymarket-data-tools
+git clone https://github.com/ManuelFernandezSande/Polymarket-tools.git
+cd Polymarket-tools/polymarket-data-tools
 pip install -r requirements.txt
 ```
 
@@ -99,4 +99,4 @@ Tal cual están, son herramientas sencillas, pero son una buena base para cosas 
 
 ## Licencia
 
-MIT. Cógelo y úsalo como quieras, sin garantías.
+MIT (ver [LICENSE](../LICENSE)). Cógelo y úsalo como quieras, sin garantías.

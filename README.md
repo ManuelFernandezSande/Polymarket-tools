@@ -12,7 +12,7 @@ Son tres proyectos independientes. Cada uno tiene su propia carpeta y su propio 
 
 Un bot que **vigila las apuestas de otras personas y las copia automáticamente**.
 
-La idea es sencilla: hay cuentas en Polymarket que ganan dinero de forma consistente. En vez de intentar adivinar tú, el bot detecta cuándo una de esas cuentas hace una apuesta y hace la misma con tu dinero, al instante. Tú eliges a quién seguir. Es MUY IMPORTANTE seleccionar bien la cuenta a seguir. Este bot esta hecho para seguir cuentas que hacen buy-and-hold, es decir, compran las acciones y esperan al resultado de las apuestas, no venden las acciones cuando suben de precio.
+La idea es sencilla: hay cuentas en Polymarket que ganan dinero de forma consistente. En vez de intentar adivinar tú, el bot detecta cuándo una de esas cuentas hace una apuesta y hace la misma con tu dinero, al instante. Tú eliges a quién seguir. Es MUY IMPORTANTE seleccionar bien la cuenta a seguir. Este bot esta hecho para seguir cuentas que hacen buy-and-hold, es decir, compran las acciones y esperan al resultado de las apuestas, no venden las acciones cuando suben de precio, ni cuando las vende la cuenta.
 
 Está hecho en Java (para vigilar) y Python (para apostar).
 
@@ -20,7 +20,7 @@ Está hecho en Java (para vigilar) y Python (para apostar).
 
 Dos herramientas para **investigar antes de arriesgar dinero**:
 
-- Un **recolector** que va guardando los precios de los mercados minuto a minuto, igual que un meteorólogo registra el tiempo. Con esos datos puedes estudiar patrones después.
+- Un **recolector** que va guardando los precios de los mercados cada pocos segundos, igual que un meteorólogo registra el tiempo. Con esos datos puedes estudiar patrones después.
 - Un **simulador** que prueba una estrategia "en falso": detecta cuándo apostaría y apunta si habría ganado o perdido, pero sin gastar un céntimo real. Sirve para saber si una idea funciona de verdad antes de jugarte el dinero.
 
 Ambas en Python.
@@ -41,4 +41,4 @@ Esto es **dinero real** y conlleva **riesgo real**. Ninguna de estas herramienta
 
 Cada carpeta explica sus propios riesgos. Úsalo bajo tu responsabilidad, empieza siempre con cantidades pequeñas, y no metas dinero que no puedas perder.
 
-Sin garantías. Licencia tipo MIT: cógelo, modifícalo y úsalo como quieras.
+Sin garantías. Licencia MIT (ver [LICENSE](./LICENSE)): cógelo, modifícalo y úsalo como quieras.

@@ -32,7 +32,9 @@ Por defecto va así:
 | 5.000 $ o más  | 3 $ |
 | 20.000 $ o más | 4 $ |
 
-El máximo por mercado son 4 $. Si dos cuentas que sigues apuestan a lo mismo, los importes se suman (un pequeño "bonus" cuando hay consenso). Todos estos números los puedes cambiar en el código (`TradeExecutor.java`) para ajustarlos a tu presupuesto.
+El máximo por mercado son 4 $. Si dos cuentas que sigues apuestan a lo mismo, se suma lo que llevan apostado entre las dos, así que los umbrales se alcanzan antes (pero el tope de 4 $ sigue siendo el mismo). Todos estos números los puedes cambiar en el código (`TradeExecutor.java`) para ajustarlos a tu presupuesto.
+
+Un matiz: Polymarket exige un mínimo de 5 acciones por orden. Si con el importe que toca salen menos de 5, el bot compra 5. Por ejemplo, a 60 céntimos, 5 acciones son 3 $, así que la orden de 1 $ acaba siendo de 3 $. Ten esto en cuenta al calcular tu presupuesto.
 
 ## Qué necesitas
 
@@ -48,8 +50,8 @@ El máximo por mercado son 4 $. Si dos cuentas que sigues apuestan a lo mismo, l
 **1. Descarga el proyecto y entra en la carpeta.**
 
 ```bash
-git clone https://github.com/<tu_usuario>/polymarket-copy-bot.git
-cd polymarket-copy-bot
+git clone https://github.com/ManuelFernandezSande/Polymarket-tools.git
+cd Polymarket-tools/polymarket-copy-bot
 ```
 
 **2. Crea tu archivo de configuración.**
@@ -82,7 +84,13 @@ mvn package
 java -jar target/polymarket-copy-bot-1.0.0.jar
 ```
 
-A partir de ahí, en el archivo `bot.log` verás todo lo que detecta y cada apuesta que hace (o que haría, si lo dejaste en modo prueba).
+Arráncalo desde esta carpeta, porque el bot busca `place_order.py` y el `.env` en la carpeta desde la que lo lanzas.
+
+A partir de ahí verás en la consola todo lo que detecta y cada apuesta que hace (o que haría, si lo dejaste en modo prueba). Además, cada apuesta queda apuntada en `trades_log.csv`. Si quieres guardar también lo que sale por consola en un archivo:
+
+```bash
+java -jar target/polymarket-copy-bot-1.0.0.jar 2>&1 | tee -a bot.log
+```
 
 ## Dejarlo funcionando solo
 
@@ -93,7 +101,7 @@ La solución es un **"proxy residencial"**: un servicio que hace que tu servidor
 Para dejarlo en segundo plano en la VM:
 
 ```bash
-screen -dmS bot bash -lc "cd ~/polymarket-copy-bot && java -jar target/polymarket-copy-bot-1.0.0.jar 2>&1 | tee -a bot.log"
+screen -dmS bot bash -lc "cd ~/Polymarket-tools/polymarket-copy-bot && java -jar target/polymarket-copy-bot-1.0.0.jar 2>&1 | tee -a bot.log"
 ```
 
 ## Cómo elegir a quién copiar
@@ -108,11 +116,11 @@ Esto es lo más importante y donde se gana o se pierde. No vale copiar a cualqui
 
 - **No vende.** Si la cuenta que sigues cierra su posición, el bot no lo copia. Solo copia entradas.
 - **No recoge las ganancias** automáticamente cuando un mercado se resuelve a tu favor (eso se hace activando una opcion en tu cuenta de polymarket).
-- No tiene pantalla bonita ni gráficas: todo va al registro de texto.
+- No tiene pantalla bonita ni gráficas: todo va a la consola y a `trades_log.csv`.
 
 ## Un par de detalles técnicos que conviene saber
 
-- Polymarket cambió su sistema de órdenes a finales de abril de 2026. Por eso este bot usa la librería `py-clob-client-v2` y no la antigua, que ya no funciona.
+- Polymarket cambió su sistema de órdenes a finales de abril de 2026 (CLOB V2). Por eso este bot usa la librería `py-clob-client-v2` y no la antigua, que ya no funciona, y vigila el nuevo contrato de exchange además de los antiguos.
 - El proxy residencial solo hace falta si ejecutas el bot en un servidor en la nube (IP de centro de datos, que Polymarket rechaza). Desde tu propio PC en casa no necesitas ninguno. Aparte de esto, ten en cuenta que Polymarket no está disponible para residentes de EEUU por motivos legales.
 
 ## Aviso
