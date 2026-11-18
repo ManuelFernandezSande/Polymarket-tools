@@ -34,7 +34,7 @@ public class PolymarketBot {
                     "12345",                                   // tokenId
                     DetectedTrade.Side.YES,                          // lado
                     65.0,                                            // precio en cents
-                    150.0,                                           // USDC apostados por ellos
+                    600.0,                                           // USDC apostados por ellos (>= 500 para cruzar el primer umbral)
                     "0xTEST_TX_HASH_1234567890"                     // tx hash
             );
             executor.execute(testTrade);

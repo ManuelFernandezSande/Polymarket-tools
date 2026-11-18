@@ -19,7 +19,7 @@ Cada pocos segundos:
 1. Pide a Polymarket la lista de votaciones activas.
 2. Se queda solo con las de "un único ganador" (elecciones, campeonatos...) y descarta las que parecen oportunidades pero no lo son (ahora lo explico).
 3. Suma los precios de cada una.
-4. Si la suma está lo bastante por debajo de 1, lo apunta. Y se queda mirándolo unos segundos para ver **cuánto tiempo dura** la oportunidad antes de desaparecer.
+4. Si la suma está lo bastante por debajo de 1, lo apunta junto con **cuánto dinero cabe** a ese precio (cuántos "lotes" de una acción de cada candidato hay a la venta) y el beneficio teórico. Y se queda mirándolo unos segundos para ver **cuánto tiempo dura** la oportunidad antes de desaparecer.
 
 Todo lo que encuentra lo guarda en `arb_opps.csv`.
 
@@ -30,7 +30,9 @@ No todos los mercados con varios resultados valen. Hay muchos que parecen una op
 - "¿El precio cerrará por encima de 5? ¿Por encima de 10? ¿Por encima de 15?" — Aquí pueden ganar varios a la vez (si pasa de 15, también pasó de 10 y de 5). La suma baja de 1 de forma normal, no es ninguna ganga.
 - "¿Lanzará el producto antes de marzo? ¿Antes de junio? ¿Antes de septiembre?" — Lo mismo.
 
-La primera versión de este programa, sin filtro, encontró **1.197 "oportunidades" en una hora**, casi todas falsas de este tipo. Por eso ahora filtra y se queda solo con las votaciones donde de verdad gana uno solo.
+La primera versión de este programa, sin filtro, encontró **1.197 "oportunidades" en una hora**, casi todas falsas de este tipo. Por eso ahora filtra y se queda solo con las votaciones donde de verdad gana uno solo (las que la propia Polymarket marca así; fiarse del título no basta: "¿Qué países visitará Trump?" suena a ganador único y no lo es).
+
+Hay una trampa más sutil: **el resultado "Otro"**. Muchas votaciones (elecciones, por ejemplo) tienen un "Otro" o candidatos aún sin nombre que no se pueden comprar. Si sumas solo los candidatos con nombre, la suma sale por debajo de 1, pero no es un regalo: ese hueco es lo que vale que gane alguien que no está en la lista, y si pasa, pierdes todo. El programa descarta estas votaciones.
 
 ## Lo que descubrí usándolo (importante)
 
@@ -44,6 +46,8 @@ Lo monté con la esperanza de encontrar dinero fácil. La realidad fue menos bon
 - **El dinero se queda atascado meses.** Una votación electoral no se resuelve hasta el día de las elecciones. Tu dinero queda inmovilizado hasta entonces.
 - **Si la oportunidad es enorme, suele ser mentira.** Los descuadres muy grandes casi siempre son órdenes viejas que alguien dejó puestas y olvidó; cuando intentas aprovecharlas, ya no están.
 - **Hay bots mucho más rápidos que tú.** Si una oportunidad fuera buena de verdad, probablemente otro la pille antes.
+
+**Un ejemplo real** (prueba de 15 minutos, noviembre de 2026): de unas 145 votaciones vigiladas, solo una dio un arbitraje que aguanta el análisis: la inflación anual del Reino Unido en 2026, con 9 tramos que cubren todos los resultados posibles. La suma de precios estaba en 0,95–0,96. Pero a ese precio solo había entre 12 y 20 "lotes" a la venta: poner entre 11 y 19 $ para ganar entre 0,58 y 0,76 $, **antes de comisiones** (ese mercado las tiene activadas) y con el dinero bloqueado unos dos meses, hasta que salga el dato oficial. Es decir: el arbitraje existe, pero da céntimos.
 
 Por eso este programa solo **mira y mide**, no apuesta. La idea es que recojas datos unos días y decidas con cifras en la mano si de verdad hay algo aprovechable o no.
 

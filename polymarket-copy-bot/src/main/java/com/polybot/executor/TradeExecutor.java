@@ -44,7 +44,8 @@ public class TradeExecutor {
         }
     }
 
-    public void execute(DetectedTrade trade) {
+    // synchronized: varios fills pueden llegar a la vez y no queremos apostar dos veces el mismo tramo
+    public synchronized void execute(DetectedTrade trade) {
         if (!passesFilters(trade))
             return;
 

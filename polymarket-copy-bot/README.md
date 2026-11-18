@@ -120,7 +120,7 @@ Esto es lo más importante y donde se gana o se pierde. No vale copiar a cualqui
 
 ## Un par de detalles técnicos que conviene saber
 
-- Polymarket cambió su sistema de órdenes a finales de abril de 2026 (CLOB V2). Por eso este bot usa la librería `py-clob-client-v2` y no la antigua, que ya no funciona, y vigila el nuevo contrato de exchange además de los antiguos.
+- Polymarket cambió su sistema de órdenes a finales de abril de 2026 (CLOB V2). Por eso este bot usa la librería `py-clob-client-v2` y no la antigua, que ya no funciona, y vigila el contrato de exchange nuevo (los antiguos ya no tienen actividad).
 - El proxy residencial solo hace falta si ejecutas el bot en un servidor en la nube (IP de centro de datos, que Polymarket rechaza). Desde tu propio PC en casa no necesitas ninguno. Aparte de esto, ten en cuenta que Polymarket no está disponible para residentes de EEUU por motivos legales.
 
 ## Aviso

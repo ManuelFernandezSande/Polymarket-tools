@@ -36,7 +36,8 @@ public class TradeLogger {
 
     public synchronized void log(DetectedTrade trade, double ourBet) {
         String fecha = LocalDateTime.now().format(FMT);
-        String linea = String.format("%s,%s,%s,%s,%.1f,%.2f,%.2f,%s",
+        // Locale.US: punto decimal, para que las comas solo separen columnas
+        String linea = String.format(java.util.Locale.US, "%s,%s,%s,%s,%.1f,%.2f,%.2f,%s",
                 fecha,
                 trade.getSourceWallet(),
                 trade.getMarketId(),
