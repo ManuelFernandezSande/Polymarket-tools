@@ -10,7 +10,7 @@ Como solo gana uno, si sumas el precio del "sí" de todos los candidatos, deber�
 
 Cuando eso pasa, hay una jugada redonda: compras un poco del "sí" de **todos** los candidatos. Te gastas 0,95, y como uno de ellos va a ganar sí o sí, ese te paga 1. Ganas la diferencia **pase lo que pase**, sin adivinar nada.
 
-Ahora bien, Polymarket cobra comisión en algunos mercados, y su cuantía depende del mercado (compruébala antes de apostar). Por eso el programa solo apunta descuadres de más del 3% por defecto, y en la práctica la jugada solo merece la pena de verdad cuando el descuadre es bastante mayor que la comisión, digamos de más del 5%.
+Ahora bien, en muchos mercados Polymarket cobra comisión al que compra al precio que hay en el libro. La fórmula es `tasa × p × (1 − p) × acciones`, donde la tasa la fija cada mercado (por ejemplo, 5%). Como hay que comprar **todos** los candidatos, se paga comisión en cada uno, y eso suele comerse un descuadre del 3–4%. El programa lo calcula por ti (ver abajo).
 
 ## Qué hace el programa
 
@@ -19,7 +19,24 @@ Cada pocos segundos:
 1. Pide a Polymarket la lista de votaciones activas.
 2. Se queda solo con las de "un único ganador" (elecciones, campeonatos...) y descarta las que parecen oportunidades pero no lo son (ahora lo explico).
 3. Suma los precios de cada una.
-4. Si la suma está lo bastante por debajo de 1, lo apunta junto con **cuánto dinero cabe** a ese precio (cuántos "lotes" de una acción de cada candidato hay a la venta) y el beneficio teórico. Y se queda mirándolo unos segundos para ver **cuánto tiempo dura** la oportunidad antes de desaparecer.
+4. Si la suma está por debajo de 1 (por defecto, un 2% o más), la analiza y te dice:
+   - **Si se sostiene o no**, ya descontadas las comisiones de cada candidato.
+   - **Cuánto dinero puedes meter.** Recorre la lista de órdenes de venta de cada candidato y sigue "comprando" lotes (una acción de cada candidato) mientras cada lote extra siga dejando beneficio después de comisiones. Así sabes cuánto cabe de verdad, no solo al mejor precio.
+   - **Cuánto ganarías** en dólares.
+   - **Hasta cuándo queda bloqueado el dinero** (la fecha en que se resuelve la votación) y la **rentabilidad anualizada**, para que puedas compararlo con dejar el dinero en otro sitio.
+5. Se queda mirándolo unos segundos para ver **cuánto tiempo dura** la oportunidad antes de desaparecer.
+
+Un ejemplo de lo que escribe:
+
+```
+[ARB?] uk-annual-inflation-in-2026 | U.K. Annual Inflation 2026
+   n=9 suma=0.9730 bruto=2.70% comision/lote=0.0330 neto=-0.60%
+   cabe: 0 lotes | pones $0.00 (+$0.00 comisiones) | ganas $0.00
+   dinero bloqueado hasta 2027-01-21 (64 dias) | rentabilidad anualizada -
+   VEREDICTO: NO: se lo comen las comisiones
+```
+
+Los veredictos posibles son: **se sostiene**, **se lo comen las comisiones**, **no hay liquidez** (menos de las 5 acciones mínimas que exige Polymarket por orden) y **dudoso** (la fecha de fin ya pasó y la votación sigue sin resolverse, señal de que hay algún lío).
 
 Todo lo que encuentra lo guarda en `arb_opps.csv`.
 
@@ -47,7 +64,7 @@ Lo monté con la esperanza de encontrar dinero fácil. La realidad fue menos bon
 - **Si la oportunidad es enorme, suele ser mentira.** Los descuadres muy grandes casi siempre son órdenes viejas que alguien dejó puestas y olvidó; cuando intentas aprovecharlas, ya no están.
 - **Hay bots mucho más rápidos que tú.** Si una oportunidad fuera buena de verdad, probablemente otro la pille antes.
 
-**Un ejemplo real** (prueba de 15 minutos, noviembre de 2026): de unas 145 votaciones vigiladas, solo una dio un arbitraje que aguanta el análisis: la inflación anual del Reino Unido en 2026, con 9 tramos que cubren todos los resultados posibles. La suma de precios estaba en 0,95–0,96. Pero a ese precio solo había entre 12 y 20 "lotes" a la venta: poner entre 11 y 19 $ para ganar entre 0,58 y 0,76 $, **antes de comisiones** (ese mercado las tiene activadas) y con el dinero bloqueado unos dos meses, hasta que salga el dato oficial. Es decir: el arbitraje existe, pero da céntimos.
+**Un ejemplo real** (dos pruebas de 15 minutos, noviembre de 2026, unas 145 votaciones vigiladas): solo aparecieron descuadres en las votaciones de inflación anual del Reino Unido y de Sudáfrica, que cubren todos los resultados posibles. En la primera prueba la suma del Reino Unido llegó a 0,95–0,96: descontando la comisión de comprar los 9 tramos (unos 0,033 $ por lote), quedaban entre 0,4 y 1,5 céntimos por lote, y solo cabían entre 12 y 20 lotes al mejor precio, o sea, **unos 0,05–0,20 $ de beneficio** con el dinero bloqueado dos meses. En la segunda prueba, las 9 veces que saltó (suma 0,973–0,976) el veredicto fue siempre el mismo: **se lo comen las comisiones**. Es decir: el arbitraje aparece, pero casi nunca sobrevive a las comisiones, y cuando sobrevive son céntimos.
 
 Por eso este programa solo **mira y mide**, no apuesta. La idea es que recojas datos unos días y decidas con cifras en la mano si de verdad hay algo aprovechable o no.
 
@@ -70,9 +87,12 @@ screen -dmS arb bash -lc "python arb_scanner.py"
 
 Después de un día, mira el archivo `arb_opps.csv` y fíjate en:
 
-- **Cuántas oportunidades aparecen al día.** Si son menos de cinco, no da para vivir de esto.
-- **Cuántas tienen más de un 5% de margen.** Las que de verdad dejan beneficio después de comisiones.
+- **Cuántas salen con veredicto "se sostiene".** El resto no vale.
+- **Cuánto se gana en ellas** (`net_profit_usd`) y **cuánto dinero cabe** (`cost_usd`). Si son céntimos, no compensa el esfuerzo.
+- **Cuánto tiempo queda bloqueado el dinero** (`days_locked`) y la **rentabilidad anualizada** (`annualized_pct`). Un 2% en dos años es peor que una cuenta remunerada.
 - **Cuánto duran.** Si desaparecen en menos de dos segundos, tu conexión no llegará a tiempo.
+
+Una limitación: el cálculo supone que compras todo a la vez a los precios de ese instante. En la realidad los precios se mueven mientras envías las órdenes, así que tómalo como el máximo teórico.
 
 Si ves bastantes oportunidades con buen margen y que duran lo suficiente, quizá merezca la pena dar el paso de construir un programa que apueste de verdad. Si no, mejor dedicar el esfuerzo a otra cosa.
 

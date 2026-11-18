@@ -13,8 +13,20 @@ posibles. Se descartan los que tienen sub-mercados inactivos (por ejemplo, el
 "Other" de las elecciones o candidatos aun sin nombre): si gana uno de esos,
 no cobras nada, asi que la suma <1 no es arbitraje.
 
-NO ejecuta operaciones. Solo loguea las oportunidades, cuanto dinero cabe al
-mejor precio y cuanto persisten.
+Para cada oportunidad calcula, recorriendo el libro de ordenes:
+  - cuantos "lotes" (1 accion de cada resultado) se pueden comprar mientras
+    cada lote extra siga dejando beneficio DESPUES de comisiones,
+  - cuanto dinero hay que poner y cuanto se ganaria,
+  - hasta cuando queda bloqueado el dinero y la rentabilidad anualizada,
+  - y un veredicto: si se sostiene o no.
+
+Comisiones: Polymarket cobra al que compra contra el libro (taker)
+    comision = rate * (p * (1 - p)) ** exponent * acciones
+con rate y exponent del feeSchedule de cada mercado. Formula comprobada con
+fills reales en la blockchain (nov 2026). Se asume que la comision se paga en
+USDC; si Polymarket la cambia, revisa fee_per_share().
+
+NO ejecuta operaciones. Solo loguea y mide.
 
 Output (en DATA_DIR):
   arb_opps.csv      una fila por oportunidad detectada
@@ -40,10 +52,13 @@ LOG = os.path.join(DATA_DIR, "arb_scanner.log")
 
 EVENTS_REFRESH_SECS = int(os.environ.get("ARB_EVENTS_REFRESH_SECS", "300"))
 SCAN_INTERVAL_SECS = int(os.environ.get("ARB_SCAN_INTERVAL_SECS", "2"))
-MIN_MARGIN = float(os.environ.get("ARB_MIN_MARGIN", "0.03"))          # 3% por defecto
+# Descuadre bruto minimo (antes de comisiones) para analizar y apuntar un evento
+MIN_MARGIN = float(os.environ.get("ARB_MIN_MARGIN", "0.02"))
 MAX_MARGIN_FILTER = float(os.environ.get("ARB_MAX_MARGIN_FILTER", "0.50"))
 PERSISTENCE_TICKS = int(os.environ.get("ARB_PERSISTENCE_TICKS", "5"))
 MAX_EVENTS = int(os.environ.get("ARB_MAX_EVENTS", "200"))
+# Minimo de acciones por orden que exige Polymarket
+MIN_ORDER_SHARES = float(os.environ.get("ARB_MIN_ORDER_SHARES", "5"))
 
 # Peticiones de libro en paralelo, para que la "foto" de precios sea casi simultanea
 BOOK_WORKERS = 16
@@ -68,26 +83,48 @@ def get(url, timeout=15):
     return None
 
 
+CSV_HEADER = [
+    "ts_detected", "event_slug", "event_title", "n_outcomes",
+    "sum_best_asks", "gross_margin_pct", "fees_per_set_best",
+    "net_margin_pct_best", "max_sets", "cost_usd", "fees_usd", "net_profit_usd",
+    "verdict", "end_date", "days_locked", "annualized_pct",
+    "snapshot_secs", "persistence_secs", "min_sum_during_track", "max_sum_during_track",
+]
+
+
 def ensure_csv():
     os.makedirs(DATA_DIR, exist_ok=True)
     if not os.path.exists(OUT):
         with open(OUT, "w", newline="") as f:
-            csv.writer(f).writerow([
-                "ts_detected", "event_slug", "event_title", "n_outcomes",
-                "sum_asks", "margin_pct", "max_sets", "cost_usd", "profit_usd",
-                "snapshot_secs", "persistence_secs",
-                "min_sum_during_track", "max_sum_during_track", "end_date_passed",
-            ])
+            csv.writer(f).writerow(CSV_HEADER)
+
+
+def yes_index(market):
+    outs = json.loads(market.get("outcomes") or "[]")
+    return 0 if str(outs[0]).lower().startswith("y") else 1
 
 
 def yes_price(market):
     try:
-        outs = json.loads(market.get("outcomes") or "[]")
         prices = json.loads(market.get("outcomePrices") or "[]")
-        yes_i = 0 if str(outs[0]).lower().startswith("y") else 1
-        return float(prices[yes_i])
+        return float(prices[yes_index(market)])
     except Exception:
         return None
+
+
+def fee_params(market):
+    """(rate, exponent) de la comision taker del mercado; (0, 1) si no cobra."""
+    if not market.get("feesEnabled"):
+        return 0.0, 1.0
+    fs = market.get("feeSchedule") or {}
+    try:
+        return float(fs.get("rate", 0)), float(fs.get("exponent", 1))
+    except Exception:
+        return 0.0, 1.0
+
+
+def fee_per_share(price, rate, exponent):
+    return rate * (price * (1.0 - price)) ** exponent
 
 
 def tradable_markets(ev):
@@ -147,51 +184,113 @@ def fetch_events():
     return out
 
 
-def best_ask_yes(market):
-    """(precio, acciones disponibles) del mejor ask del YES, o None."""
+def yes_asks(market):
+    """
+    Niveles de venta del YES ordenados de mas barato a mas caro:
+    [(precio, acciones), ...], o None si no hay libro.
+    """
     try:
         toks = json.loads(market.get("clobTokenIds") or "[]")
-        outs = json.loads(market.get("outcomes") or "[]")
+        if len(toks) != 2:
+            return None
+        yes_tok = str(toks[yes_index(market)])
     except Exception:
         return None
-    if len(toks) != 2 or len(outs) != 2:
-        return None
-    yes_i = 0 if str(outs[0]).lower().startswith("y") else 1
-    yes_tok = str(toks[yes_i])
     book = get("https://clob.polymarket.com/book?token_id=" + yes_tok, timeout=8)
     if not book or not book.get("asks"):
         return None
-    best = min(book["asks"], key=lambda x: float(x["price"]))
-    return float(best["price"]), float(best["size"])
+    levels = sorted((float(x["price"]), float(x["size"])) for x in book["asks"])
+    return [lv for lv in levels if lv[1] > 0] or None
 
 
 def snapshot(event, pool):
-    """
-    Suma de los mejores asks de todos los sub-mercados y cuantos "lotes completos"
-    (1 accion de cada resultado) se pueden comprar a esos precios.
-    Devuelve (suma, n, max_lotes, segundos_que_tardo) o (None, 0, 0, segundos).
-    """
+    """Libros de todos los sub-mercados, pedidos en paralelo. (libros, segundos)."""
     t0 = time.time()
-    asks = list(pool.map(best_ask_yes, event["markets"]))
-    dt = time.time() - t0
-    if any(a is None for a in asks):
-        return None, 0, 0, dt
-    s = sum(p for p, _ in asks)
-    max_sets = min(size for _, size in asks)
-    return s, len(asks), max_sets, dt
+    books = list(pool.map(yes_asks, event["markets"]))
+    return books, time.time() - t0
 
 
-def end_date_passed(event):
+def walk_books(books, fees):
+    """
+    Recorre los libros comprando lotes completos (1 accion de cada resultado)
+    mientras cada lote adicional cueste menos de 1 $ incluyendo comisiones.
+    Devuelve (lotes, coste_sin_comisiones, comisiones).
+    """
+    idx = [0] * len(books)
+    left = [b[0][1] for b in books]
+    sets = cost = fee_total = 0.0
+    while True:
+        prices = [books[i][idx[i]][0] for i in range(len(books))]
+        unit_cost = sum(prices)
+        unit_fee = sum(fee_per_share(p, *fees[i]) for i, p in enumerate(prices))
+        if unit_cost + unit_fee >= 1.0:
+            break
+        q = min(left)
+        sets += q
+        cost += q * unit_cost
+        fee_total += q * unit_fee
+        exhausted = False
+        for i in range(len(books)):
+            left[i] -= q
+            if left[i] <= 1e-9:
+                idx[i] += 1
+                if idx[i] >= len(books[i]):
+                    exhausted = True
+                else:
+                    left[i] = books[i][idx[i]][1]
+        if exhausted:
+            break
+    return sets, cost, fee_total
+
+
+def end_info(event):
+    """(fecha fin 'AAAA-MM-DD', dias hasta entonces o None)."""
     try:
         end = datetime.fromisoformat(event["end_date"].replace("Z", "+00:00"))
-        return end < datetime.now(timezone.utc)
+        days = (end - datetime.now(timezone.utc)).total_seconds() / 86400
+        return end.date().isoformat(), days
     except Exception:
-        return False
+        return "", None
+
+
+def analyze(event, books):
+    """Calcula todo lo que se apunta de una oportunidad. None si no hay descuadre."""
+    if any(b is None for b in books):
+        return None
+    best = [b[0][0] for b in books]
+    s = sum(best)
+    if s >= (1.0 - MIN_MARGIN) or s < (1.0 - MAX_MARGIN_FILTER):
+        return None
+    fees = [fee_params(m) for m in event["markets"]]
+    fee_best = sum(fee_per_share(p, *fees[i]) for i, p in enumerate(best))
+    sets, cost, fee_total = walk_books(books, fees)
+    net = sets - cost - fee_total
+    end_date, days = end_info(event)
+
+    if s + fee_best >= 1.0:
+        verdict = "NO: se lo comen las comisiones"
+    elif days is not None and days < 0:
+        verdict = "DUDOSO: la fecha de fin ya paso (resolucion pendiente o en disputa)"
+    elif sets < MIN_ORDER_SHARES:
+        verdict = "NO: liquidez por debajo del minimo de %.0f acciones por orden" % MIN_ORDER_SHARES
+    else:
+        verdict = "SE SOSTIENE (si compras todo a la vez a estos precios)"
+
+    annual = None
+    if days and days > 0 and cost + fee_total > 0:
+        annual = net / (cost + fee_total) * 365.0 / days * 100
+
+    return {
+        "n": len(books), "sum": s, "gross_pct": (1 - s) * 100,
+        "fee_best": fee_best, "net_pct_best": (1 - s - fee_best) * 100,
+        "sets": sets, "cost": cost, "fees": fee_total, "net": net,
+        "verdict": verdict, "end_date": end_date, "days": days, "annual": annual,
+    }
 
 
 def main():
     ensure_csv()
-    log("ARB SCANNER iniciado | scan cada %ds | margin>=%.0f%%" % (
+    log("ARB SCANNER iniciado | scan cada %ds | descuadre bruto >= %.0f%%" % (
         SCAN_INTERVAL_SECS, MIN_MARGIN * 100))
     events = []
     last_events_refresh = 0
@@ -204,29 +303,30 @@ def main():
                 last_events_refresh = now
                 log("eventos cargados: %d" % len(events))
             for ev in events:
-                s, n, max_sets, dt = snapshot(ev, pool)
-                if s is None or n < 3:
+                books, dt = snapshot(ev, pool)
+                a = analyze(ev, books)
+                if a is None:
                     continue
-                if s >= (1.0 - MIN_MARGIN):
-                    continue
-                if s < (1.0 - MAX_MARGIN_FILTER):
-                    continue
-                margin_pct = (1.0 - s) * 100
-                cost = max_sets * s
-                profit = max_sets * (1.0 - s)
-                passed = end_date_passed(ev)
-                log("[ARB?] %s | n=%d sum=%.4f margin=%.2f%% | lotes=%.0f coste=$%.2f beneficio=$%.2f%s | %s" % (
-                    ev["slug"], n, s, margin_pct, max_sets, cost, profit,
-                    " | FECHA FIN YA PASADA" if passed else "", ev["title"]))
+                days_txt = ("%.0f dias" % a["days"]) if a["days"] is not None else "?"
+                annual_txt = ("%.1f%%/ano" % a["annual"]) if a["annual"] is not None else "-"
+                log("[ARB?] %s | %s" % (ev["slug"], ev["title"]))
+                log("   n=%d suma=%.4f bruto=%.2f%% comision/lote=%.4f neto=%.2f%%" % (
+                    a["n"], a["sum"], a["gross_pct"], a["fee_best"], a["net_pct_best"]))
+                log("   cabe: %.0f lotes | pones $%.2f (+$%.2f comisiones) | ganas $%.2f" % (
+                    a["sets"], a["cost"], a["fees"], a["net"]))
+                log("   dinero bloqueado hasta %s (%s) | rentabilidad anualizada %s" % (
+                    a["end_date"] or "?", days_txt, annual_txt))
+                log("   VEREDICTO: %s" % a["verdict"])
+
                 t0 = time.time()
-                min_s = s
-                max_s = s
+                min_s = max_s = a["sum"]
                 last_alive = t0
                 for _ in range(PERSISTENCE_TICKS):
                     time.sleep(1)
-                    s2, _, _, _ = snapshot(ev, pool)
-                    if s2 is None:
+                    b2, _ = snapshot(ev, pool)
+                    if any(b is None for b in b2):
                         break
+                    s2 = sum(b[0][0] for b in b2)
                     min_s = min(min_s, s2)
                     max_s = max(max_s, s2)
                     if s2 < (1.0 - MIN_MARGIN):
@@ -235,13 +335,16 @@ def main():
                 with open(OUT, "a", newline="") as f:
                     csv.writer(f).writerow([
                         datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                        ev["slug"], ev["title"], n,
-                        round(s, 4), round(margin_pct, 2),
-                        round(max_sets, 2), round(cost, 2), round(profit, 2),
-                        round(dt, 1), round(persistence, 1),
-                        round(min_s, 4), round(max_s, 4), passed,
+                        ev["slug"], ev["title"], a["n"],
+                        round(a["sum"], 4), round(a["gross_pct"], 2), round(a["fee_best"], 4),
+                        round(a["net_pct_best"], 2), round(a["sets"], 2), round(a["cost"], 2),
+                        round(a["fees"], 2), round(a["net"], 2),
+                        a["verdict"], a["end_date"],
+                        "" if a["days"] is None else round(a["days"], 1),
+                        "" if a["annual"] is None else round(a["annual"], 1),
+                        round(dt, 1), round(persistence, 1), round(min_s, 4), round(max_s, 4),
                     ])
-                log("  -> persistio %.1fs | min=%.4f max=%.4f | cada foto tarda %.1fs" % (
+                log("   persistio %.1fs | suma min=%.4f max=%.4f | cada foto tarda %.1fs" % (
                     persistence, min_s, max_s, dt))
             time.sleep(SCAN_INTERVAL_SECS)
         except Exception as e:
