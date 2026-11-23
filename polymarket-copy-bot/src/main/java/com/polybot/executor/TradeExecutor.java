@@ -1,5 +1,8 @@
 package com.polybot.executor;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.polybot.config.BotConfig;
 import com.polybot.logger.TradeLogger;
 import com.polybot.model.DetectedTrade;
@@ -7,183 +10,229 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.BufferedReader;
+import java.io.File;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
-import java.util.concurrent.ConcurrentHashMap;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.util.Iterator;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
+/**
+ * Decide y ejecuta las compras que copian a las cuentas seguidas.
+ *
+ * - Cuanto comprar lo decide BudgetPlanner: nunca se pasa del tope por mercado, ni
+ *   siquiera con el minimo de acciones por orden.
+ * - Lo gastado (committed) solo aumenta con lo que se ha PAGADO de verdad (o, en modo
+ *   prueba, con lo que se habria pagado). Si el envio falla, el tramo sigue abierto.
+ * - Las ordenes son FAK (fill-and-kill): se llena lo que haya al precio limite y el resto
+ *   se cancela. No quedan ordenes abiertas en el libro.
+ * - El estado (acumulado de la cuenta seguida y lo gastado por mercado) se guarda en
+ *   estado_copybot.json y se recupera al arrancar.
+ */
 public class TradeExecutor {
 
     private static final Logger log = LoggerFactory.getLogger(TradeExecutor.class);
     private static final String PYTHON_SCRIPT = "place_order.py";
-
-    // Tolerancia maxima de precio: pagar hasta 1 cent mas del precio detectado
-    private static final double PRICE_TOLERANCE_CENTS = 1.0;
-
-    // Umbrales progresivos: lo que lleva apostado la cuenta seguida en un mercado (THRESHOLDS)
-    // y lo que llevamos apostado nosotros en total al cruzar cada nivel (TARGET_TOTALS)
-    private static final double[] THRESHOLDS    = { 500, 2_000, 5_000, 20_000 };
-    private static final double[] TARGET_TOTALS = { 1.0,   2.0,   3.0,    4.0 };
+    private static final double PRICE_TOLERANCE_CENTS = 1.0;   // pagar como mucho 1 centimo mas
+    private static final double MIN_SHARES = 5.0;              // minimo por orden de Polymarket
 
     private final BotConfig config;
     private final TradeLogger tradeLogger;
+    private final File stateFile;
+    private final ObjectMapper json = new ObjectMapper();
 
-    // Total acumulado por tokenId+side
-    private final Map<String, Double> accumulatedTotals = new ConcurrentHashMap<>();
-    // Cuanto ya hemos apostado por tokenId+side (para saber en que tramo estamos)
-    private final Map<String, Double> alreadyBet = new ConcurrentHashMap<>();
-    // Guarda el primer trade para datos (wallet, precio, etc.)
-    private final Map<String, DetectedTrade> firstTrades = new ConcurrentHashMap<>();
+    /** tokenId -> acumulado de las cuentas seguidas en ese token. */
+    private final Map<String, Double> theirTotals = new ConcurrentHashMap<>();
+    /** tokenId -> lo que hemos gastado de verdad en ese token. */
+    private final Map<String, Double> committed = new ConcurrentHashMap<>();
 
     public TradeExecutor(BotConfig config) {
-        this.config = config;
-        this.tradeLogger = new TradeLogger();
-
-        if (!config.isDryRun()) {
-            log.info("Modo PRODUCCION - ordenes via py_clob_client (Python)");
-        }
+        this(config, new TradeLogger(), new File("estado_copybot.json"));
     }
 
-    // synchronized: varios fills pueden llegar a la vez y no queremos apostar dos veces el mismo tramo
+    public TradeExecutor(BotConfig config, TradeLogger logger, File stateFile) {
+        this.config = config;
+        this.tradeLogger = logger;
+        this.stateFile = stateFile;
+        loadState();
+        log.info(config.isDryRun()
+                ? "Modo PRUEBA (DRY_RUN=true): no se envia ninguna orden"
+                : "Modo REAL (DRY_RUN=false): se envian ordenes FAK via place_order.py");
+    }
+
+    // synchronized: varios fills pueden llegar a la vez y no queremos gastar dos veces el mismo tramo
     public synchronized void execute(DetectedTrade trade) {
-        if (!passesFilters(trade))
-            return;
-
-        String betKey = trade.getTokenId() + ":" + trade.getSide();
-
-        // Acumular el monto de este fill
-        accumulatedTotals.merge(betKey, trade.getAmountUsdc(), Double::sum);
-        firstTrades.putIfAbsent(betKey, trade);
-        alreadyBet.putIfAbsent(betKey, 0.0);
-
-        double totalAccumulated = accumulatedTotals.get(betKey);
-        double totalAlreadyBet = alreadyBet.get(betKey);
-
-        // Calcular cuanto deberiamos haber apostado en total segun el acumulado
-        double targetBet = calculateTargetBet(totalAccumulated);
-
-        // Si ya apostamos lo suficiente para este tramo, no hacer nada
-        if (targetBet <= totalAlreadyBet) {
+        if (!passesFilters(trade)) {
             return;
         }
+        String token = trade.getTokenId();
+        double theirTotal = theirTotals.merge(token, trade.getAmountUsdc(), Double::sum);
+        double spent = committed.getOrDefault(token, 0.0);
 
-        // Apostar la diferencia hasta el total del nuevo tramo
-        double increment = targetBet - totalAlreadyBet;
-        alreadyBet.put(betKey, targetBet);
+        double limitCents = Math.min(trade.getPriceCents() + PRICE_TOLERANCE_CENTS, config.getMaxPriceCents());
+        double limitPrice = Math.round(limitCents) / 100.0;   // precios de 1 centimo
+        BudgetPlanner.Plan plan = BudgetPlanner.plan(theirTotal, spent, limitPrice, MIN_SHARES);
+        saveState();
 
-        DetectedTrade refTrade = firstTrades.get(betKey);
-        double originalPrice = trade.getPriceCents();
-        double orderPrice = originalPrice + PRICE_TOLERANCE_CENTS;
-
-        if (orderPrice > config.getMaxPriceCents()) {
-            orderPrice = config.getMaxPriceCents();
+        if (!plan.buy()) {
+            if (BudgetPlanner.targetTotal(theirTotal) > spent) {   // solo interesa si habia tramo por cubrir
+                log.info("Compra omitida en ...{}: {}", tail(token), plan.skipReason);
+                tradeLogger.log(trade, theirTotal, BudgetPlanner.targetTotal(theirTotal), limitPrice,
+                        0, "OMITIDA: " + plan.skipReason, 0, 0, "");
+            }
+            return;
         }
-
-        String accion = trade.getSide() == DetectedTrade.Side.YES ? "COMPRA" : "VENTA";
-        int thresholdsCrossed = countThresholdsCrossed(totalAccumulated);
-
-        tradeLogger.log(trade, increment);
 
         log.info("");
         log.info("==================================================");
+        log.info(config.isDryRun() ? "  COMPRA [SIMULACION]" : "  COMPRA REAL (tramo {}/{})",
+                BudgetPlanner.thresholdsCrossed(theirTotal), BudgetPlanner.THRESHOLDS.length);
+        log.info("  Wallet seguida : ...{}", tail(trade.getSourceWallet()));
+        log.info("  Token          : ...{}", tail(token));
+        log.info("  Precio visto   : {}c  -> limite {}c", fmt1(trade.getPriceCents()), fmt1(limitCents));
+        log.info("  Ellos          : {} $ acumulados en este token", fmt0(theirTotal));
+        log.info("  Nosotros       : {} $ ahora (llevabamos {} $, tope del tramo {} $)",
+                fmt2(plan.amountUsdc), fmt2(spent), fmt2(BudgetPlanner.targetTotal(theirTotal)));
+        log.info("==================================================");
+
         if (config.isDryRun()) {
-            log.info("  APUESTA DETECTADA [SIMULACION]");
-        } else {
-            log.info("  EJECUTANDO APUESTA REAL (tramo {}/{})", thresholdsCrossed, THRESHOLDS.length);
+            committed.merge(token, plan.amountUsdc, Double::sum);
+            saveState();
+            tradeLogger.log(trade, theirTotal, BudgetPlanner.targetTotal(theirTotal), limitPrice,
+                    plan.amountUsdc, "SIMULADA", plan.shares, plan.amountUsdc, "");
+            return;
         }
-        log.info("  Wallet  : ...{}", refTrade.getSourceWallet().substring(refTrade.getSourceWallet().length() - 8));
-        log.info("  Token   : ...{}", refTrade.getTokenId().length() > 10 ? refTrade.getTokenId().substring(0, 10) + "..."
-                : refTrade.getTokenId());
-        log.info("  Accion  : {} a {}c (original {}c + {}c tolerancia)", accion,
-                String.format("%.1f", orderPrice),
-                String.format("%.1f", originalPrice),
-                String.format("%.0f", PRICE_TOLERANCE_CENTS));
-        log.info("  Ellos   : ${} acumulado", String.format("%.0f", totalAccumulated));
-        log.info("  Nosotros: +${} (total apostado: ${})", String.format("%.2f", increment), String.format("%.2f", targetBet));
-        log.info("==================================================");
-        log.info("");
 
-        if (!config.isDryRun()) {
-            submitOrderViaPython(refTrade, increment, orderPrice);
+        OrderResult r = submitOrderViaPython(token, limitPrice, plan.amountUsdc);
+        if (r.paidUsdc > 0) {
+            committed.merge(token, r.paidUsdc, Double::sum);
+            saveState();
+        }
+        tradeLogger.log(trade, theirTotal, BudgetPlanner.targetTotal(theirTotal), limitPrice,
+                plan.amountUsdc, r.status, r.filledShares, r.paidUsdc, r.orderId);
+        switch (r.status) {
+            case "LLENADA":
+                log.info("ORDEN LLENADA: {} acciones por {} $ (id {})", fmt2(r.filledShares), fmt2(r.paidUsdc), r.orderId);
+                break;
+            case "PARCIAL":
+                log.info("ORDEN LLENADA EN PARTE: {} acciones por {} $ de {} $ (id {}); el resto se cancelo",
+                        fmt2(r.filledShares), fmt2(r.paidUsdc), fmt2(plan.amountUsdc), r.orderId);
+                break;
+            case "SIN_CONTRAPARTIDA":
+                log.info("ORDEN NO LLENADA: no habia ventas a {}c o menos; se cancelo sin gastar nada", fmt1(limitCents));
+                break;
+            default:
+                log.error("ERROR al enviar la orden ({}): {}", r.status, r.error);
         }
     }
 
     private boolean passesFilters(DetectedTrade trade) {
         double price = trade.getPriceCents();
-        if (price < config.getMinPriceCents())
-            return false;
-        if (price > config.getMaxPriceCents())
-            return false;
-        if (trade.getAmountUsdc() <= 0)
-            return false;
-        return true;
+        return price >= config.getMinPriceCents() && price <= config.getMaxPriceCents() && trade.getAmountUsdc() > 0;
     }
 
-    /**
-     * Calcula cuanto deberiamos haber apostado EN TOTAL segun el acumulado de ellos.
-     * Devuelve el TARGET_TOTALS del umbral mas alto cruzado.
-     *   >= $500    -> $1 total
-     *   >= $2.000  -> $2 total
-     *   >= $5.000  -> $3 total
-     *   >= $20.000 -> $4 total
-     */
-    private double calculateTargetBet(double theirTotalUsdc) {
-        double target = 0;
-        for (int i = 0; i < THRESHOLDS.length; i++) {
-            if (theirTotalUsdc >= THRESHOLDS[i]) {
-                target = TARGET_TOTALS[i];
-            }
-        }
-        return target;
+    // ---------------------------------------------------------------- envio
+    static final class OrderResult {
+        String status = "ERROR";
+        String orderId = "";
+        String error = "";
+        double filledShares = 0;
+        double paidUsdc = 0;
     }
 
-    private int countThresholdsCrossed(double theirTotalUsdc) {
-        int count = 0;
-        for (double threshold : THRESHOLDS) {
-            if (theirTotalUsdc >= threshold) count++;
-        }
-        return count;
-    }
-
-    private void submitOrderViaPython(DetectedTrade trade, double ourBetUsdc, double priceCents) {
+    /** Llama a place_order.py y lee su respuesta JSON (una linea). */
+    private OrderResult submitOrderViaPython(String tokenId, double limitPrice, double amountUsdc) {
+        OrderResult r = new OrderResult();
         try {
-            String side = trade.getSide() == DetectedTrade.Side.YES ? "BUY" : "SELL";
-            String tokenId = trade.getTokenId();
-
             ProcessBuilder pb = new ProcessBuilder(
-                    "python", PYTHON_SCRIPT,
-                    tokenId,
-                    side,
-                    String.format(java.util.Locale.US, "%.1f", priceCents),
-                    String.format(java.util.Locale.US, "%.2f", ourBetUsdc));
-            // place_order.py debe estar en el directorio desde el que se ejecuta el jar
-            // (o, en su defecto, en el cwd del proceso Java actual).
-            pb.directory(new java.io.File(System.getProperty("user.dir")));
+                    pythonCommand(), PYTHON_SCRIPT, tokenId, "BUY",
+                    String.format(java.util.Locale.US, "%.2f", limitPrice),
+                    String.format(java.util.Locale.US, "%.2f", amountUsdc));
+            pb.directory(new File(System.getProperty("user.dir")));
             pb.redirectErrorStream(true);
-
-            log.info("Enviando orden via py_clob_client...");
             Process process = pb.start();
-
-            StringBuilder output = new StringBuilder();
+            StringBuilder out = new StringBuilder();
             try (BufferedReader reader = new BufferedReader(
                     new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = reader.readLine()) != null) {
-                    output.append(line);
+                    out.append(line).append('\n');
                 }
             }
-
-            int exitCode = process.waitFor();
-            String result = output.toString().trim();
-
-            if (exitCode == 0 && result.contains("\"success\"")) {
-                log.info("ORDEN EJECUTADA - Respuesta: {}", result);
-            } else {
-                log.error("Error ejecutando orden: {}", result);
-            }
-
+            process.waitFor();
+            String lastLine = lastNonEmptyLine(out.toString());
+            JsonNode node = json.readTree(lastLine);
+            r.status = node.path("status").asText("ERROR");
+            r.orderId = node.path("order_id").asText("");
+            r.filledShares = node.path("filled_shares").asDouble(0);
+            r.paidUsdc = node.path("paid_usdc").asDouble(0);
+            r.error = node.path("error").asText("");
         } catch (Exception e) {
-            log.error("Error llamando a place_order.py: {}", e.getMessage(), e);
+            r.status = "ERROR";
+            r.error = e.getMessage();
+        }
+        return r;
+    }
+
+    private static String pythonCommand() {
+        String p = System.getenv("PYTHON");
+        return (p != null && !p.isBlank()) ? p : "python";
+    }
+
+    private static String lastNonEmptyLine(String s) {
+        String[] lines = s.trim().split("\n");
+        return lines.length == 0 ? "{}" : lines[lines.length - 1].trim();
+    }
+
+    // ---------------------------------------------------------------- estado
+    private void loadState() {
+        if (!stateFile.exists()) {
+            return;
+        }
+        try {
+            JsonNode root = json.readTree(stateFile);
+            for (Iterator<Map.Entry<String, JsonNode>> it = root.fields(); it.hasNext(); ) {
+                Map.Entry<String, JsonNode> e = it.next();
+                theirTotals.put(e.getKey(), e.getValue().path("their_total").asDouble(0));
+                committed.put(e.getKey(), e.getValue().path("committed").asDouble(0));
+            }
+            log.info("Estado recuperado de {}: {} mercados", stateFile.getName(), theirTotals.size());
+        } catch (Exception e) {
+            throw new IllegalStateException("No se pudo leer " + stateFile + ": " + e.getMessage()
+                    + ". Corrigelo o borralo a mano (se perderia lo acumulado).", e);
         }
     }
+
+    private void saveState() {
+        try {
+            ObjectNode root = json.createObjectNode();
+            for (String token : theirTotals.keySet()) {
+                ObjectNode n = root.putObject(token);
+                n.put("their_total", theirTotals.getOrDefault(token, 0.0));
+                n.put("committed", committed.getOrDefault(token, 0.0));
+            }
+            File tmp = new File(stateFile.getPath() + ".tmp");
+            json.writerWithDefaultPrettyPrinter().writeValue(tmp, root);
+            Files.move(tmp.toPath(), stateFile.toPath(), StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE);
+        } catch (Exception e) {
+            log.error("No se pudo guardar el estado en {}: {}", stateFile, e.getMessage());
+        }
+    }
+
+    /** Para los tests: lo gastado en un token. */
+    double committedFor(String token) {
+        return committed.getOrDefault(token, 0.0);
+    }
+
+    // ---------------------------------------------------------------- formato
+    private static String tail(String s) {
+        return s == null ? "?" : (s.length() > 8 ? s.substring(s.length() - 8) : s);
+    }
+
+    private static String fmt0(double x) { return String.format(java.util.Locale.US, "%.0f", x); }
+    private static String fmt1(double x) { return String.format(java.util.Locale.US, "%.1f", x); }
+    private static String fmt2(double x) { return String.format(java.util.Locale.US, "%.2f", x); }
 }

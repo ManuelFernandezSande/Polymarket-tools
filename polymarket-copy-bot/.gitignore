@@ -12,6 +12,8 @@ dependency-reduced-pom.xml
 bot.log
 *.log
 trades_log.csv
+estado_copybot.json
+estado_copybot.json.tmp
 
 # Python
 __pycache__/

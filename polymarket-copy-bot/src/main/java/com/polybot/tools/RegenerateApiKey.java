@@ -20,7 +20,7 @@ import java.util.concurrent.TimeUnit;
  * privada.
  * Uso: mvn exec:java -Dexec.mainClass="com.polybot.tools.RegenerateApiKey"
  *
- * Copia los valores impresos en PolymarketAuth.java.
+ * Pega los valores impresos en tu archivo .env (nunca en el codigo ni en un issue).
  */
 public class RegenerateApiKey {
 
@@ -105,7 +105,7 @@ public class RegenerateApiKey {
 
         try (Response response = http.newCall(request).execute()) {
             String body = response.body() != null ? response.body().string() : "";
-            System.out.println("  HTTP " + response.code() + " → " + body);
+            System.out.println("  HTTP " + response.code());   // el cuerpo lleva el secreto: no se imprime
             System.out.println();
 
             if (!response.isSuccessful()) {
@@ -123,11 +123,13 @@ public class RegenerateApiKey {
             System.out.println("  ✅ NUEVAS CREDENCIALES GENERADAS");
             System.out.println("==============================================");
             System.out.println();
-            System.out.println("  Copia estos valores en PolymarketAuth.java:");
+            System.out.println("  Pega estas tres lineas en tu archivo .env.");
+            System.out.println("  Son secretas: NO las pongas en el codigo, NO las subas a git y NO las");
+            System.out.println("  compartas en un issue ni en un log. Despues, borra esta salida de la terminal.");
             System.out.println();
-            System.out.println("    private static final String API_KEY        = \"" + apiKey + "\";");
-            System.out.println("    private static final String API_SECRET_B64 = \"" + apiSecret + "\";");
-            System.out.println("    private static final String API_PASSPHRASE = \"" + apiPassphrase + "\";");
+            System.out.println("POLY_API_KEY=" + apiKey);
+            System.out.println("POLY_API_SECRET=" + apiSecret);
+            System.out.println("POLY_API_PASSPHRASE=" + apiPassphrase);
             System.out.println();
         }
     }

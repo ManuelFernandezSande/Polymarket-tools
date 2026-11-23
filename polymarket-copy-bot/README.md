@@ -1,128 +1,103 @@
 # Polymarket Copy Bot
 
-Un bot que vigila las apuestas de otras cuentas en Polymarket y las copia automáticamente con tu dinero.
+Un bot que vigila las compras de otras cuentas en Polymarket y las copia automáticamente, con un tope de gasto por mercado.
+
+> **Estado:** la detección de compras está probada en modo simulación contra la blockchain real (detectó 14 de 14 compras en una prueba). El **envío de órdenes reales no se ha probado de extremo a extremo** en esta versión. Empieza siempre con `DRY_RUN=true` y después con importes mínimos.
 
 ## La idea
 
 En Polymarket hay cuentas que ganan dinero de forma consistente. La apuesta de fondo de este bot es: en lugar de intentar acertar tú, copia a quien ya acierta.
 
-El bot se queda vigilando la blockchain de Polygon (donde Polymarket registra todas las operaciones). En cuanto una de las cuentas que tú has elegido hace una apuesta, el bot hace la misma en segundos, con un tamaño que tú controlas. Tú decides a quién seguir y cuánto poner.
+El bot vigila la blockchain de Polygon, donde Polymarket registra todas las operaciones. En cuanto una de las cuentas que has elegido compra, el bot compra lo mismo, con un tamaño que tú controlas.
 
 ## Cómo está montado
 
-Son dos piezas trabajando juntas:
-
-- **La parte que vigila** (en Java): escucha la blockchain en tiempo real y detecta cuándo una cuenta seguida apuesta.
-- **La parte que apuesta** (en Python): cuando hay que copiar una operación, es la que de verdad coloca la orden en Polymarket.
-
 ```
-Blockchain  →  Vigilante (Java)  →  Apostador (Python)  →  Polymarket
+Blockchain  →  Vigilante (Java)  →  Comprador (Python)  →  Polymarket
 ```
 
-## Cuánto apuesta el bot
+- **La parte que vigila** (Java) escucha los tres exchanges de Polymarket (el normal, el *Neg Risk* de los mercados de varios resultados y el *ExchangeV3*) y detecta cuándo una cuenta seguida compra.
+- **La parte que compra** (Python, `place_order.py`) envía una orden **FAK** (*fill-and-kill*): compra lo que haya en el libro al precio límite o mejor y cancela el resto al momento. **Nunca deja órdenes abiertas.**
 
-El bot no copia el importe exacto de la otra persona (que podría ser de miles de dólares). En vez de eso, ajusta el tamaño según la convicción que muestra la cuenta seguida: cuanto más dinero acumula ella en un mercado, más pones tú, pero con un tope.
+## Cuánto compra el bot
 
-Por defecto va así:
+No copia el importe de la otra persona, que podría ser de miles de dólares. Ajusta el tamaño según lo que esa cuenta acumula en un mercado:
 
-| Lo que lleva apostado la cuenta seguida | Lo que pones tú |
+| Lo que lleva comprado la cuenta seguida | Tu total en ese mercado |
 | :-- | :-- |
 | 500 $ o más    | 1 $ |
 | 2.000 $ o más  | 2 $ |
 | 5.000 $ o más  | 3 $ |
 | 20.000 $ o más | 4 $ |
 
-El máximo por mercado son 4 $. Si dos cuentas que sigues apuestan a lo mismo, se suma lo que llevan apostado entre las dos, así que los umbrales se alcanzan antes (pero el tope de 4 $ sigue siendo el mismo). Todos estos números los puedes cambiar en el código (`TradeExecutor.java`) para ajustarlos a tu presupuesto.
+- **El tope de 4 $ por mercado se cumple siempre.** Polymarket exige un mínimo de acciones por orden (5 en la mayoría de mercados). Si a ese precio el mínimo cuesta más de lo que queda del tramo, el bot **no compra** y lo apunta como `OMITIDA`. Por ejemplo, a 0,60 $, 5 acciones cuestan 3 $: con 1 $ de tramo no compra; al llegar al tramo de 3 $ compra 3 $.
+- **Solo cuenta lo pagado de verdad.** Si una orden no se llena (nadie vende a ese precio) o falla, el tramo sigue abierto y se intentará con la siguiente compra de la cuenta seguida.
+- **Pagará como mucho 1 céntimo más** que el precio que pagó la cuenta seguida, y nunca más que `MAX_PRICE_CENTS`.
+- **Si dos cuentas que sigues compran lo mismo**, se suma lo que llevan entre las dos (los tramos se alcanzan antes), pero el tope sigue siendo 4 $.
+- **Recuerda lo acumulado tras un reinicio** (archivo `estado_copybot.json`).
 
-Un matiz: Polymarket exige un mínimo de 5 acciones por orden. Si con el importe que toca salen menos de 5, el bot compra 5. Por ejemplo, a 60 céntimos, 5 acciones son 3 $, así que la orden de 1 $ acaba siendo de 3 $. Ten esto en cuenta al calcular tu presupuesto.
+Los importes están en `BudgetPlanner.java`.
 
 ## Qué necesitas
 
 - Java 17 o superior y Maven.
 - Python 3.10 o superior.
-- Una cuenta en Polymarket con saldo (USDC.e).
-- Las claves de acceso a la API de Polymarket (se generan con una utilidad incluida).
-- Un acceso a la red Polygon (Alchemy tiene un plan gratis que sirve).
-- Solo si vas a dejarlo en un servidor en la nube: un proxy residencial (ver más abajo por qué). Desde tu propio PC en casa no hace falta.
+- Para operar de verdad: una cuenta en Polymarket con saldo y sus claves de API (se generan con una utilidad incluida).
+- Un acceso a la red Polygon (el plan gratuito de Alchemy sirve).
 
-## Puesta en marcha
+Polymarket limita el acceso según el país y desde algunas redes. Antes de operar, consulta sus [condiciones y restricciones](https://docs.polymarket.com/) para tu caso.
 
-**1. Descarga el proyecto y entra en la carpeta.**
+## Prueba rápida sin claves
 
 ```bash
 git clone https://github.com/ManuelFernandezSande/Polymarket-tools.git
 cd Polymarket-tools/polymarket-copy-bot
-```
-
-**2. Crea tu archivo de configuración.**
-
-```bash
-cp .env.example .env
-```
-
-Abre el `.env` y rellena tus datos: tu clave privada, tu dirección de Polymarket, las claves de la API, tu acceso a Polygon y, lo más importante, la lista de cuentas que quieres copiar. Déjalo en modo prueba (`DRY_RUN=true`) hasta que lo veas funcionar.
-
-**3. Si no tienes las claves de la API**, genéralas:
-
-```bash
 mvn package
-java -cp target/polymarket-copy-bot-1.0.0.jar com.polybot.tools.RegenerateApiKey
+java -jar target/polymarket-copy-bot-1.0.0.jar --test
 ```
 
-Copia lo que salga al `.env`.
+`--test` simula, sin conexión y sin claves, una cuenta que va acumulando compras en un mercado y enseña qué compraría el bot en cada tramo. Escribe un CSV de ejemplo en una carpeta temporal y termina.
 
-**4. Instala lo que necesita Python.**
+## Puesta en marcha
 
-```bash
-pip install py-clob-client-v2 python-dotenv httpx
-```
+1. **Configura.** `cp .env.example .env` y rellena las wallets a copiar y tu acceso a Polygon. Deja `DRY_RUN=true`.
+2. **Instala lo de Python.** `pip install -r requirements.txt`
+3. **Arranca en modo prueba** (desde esta carpeta, porque el bot busca aquí `place_order.py` y el `.env`):
+   ```bash
+   java -jar target/polymarket-copy-bot-1.0.0.jar 2>&1 | tee -a bot.log
+   ```
+   Verás en la consola cada compra detectada y lo que el bot haría. Todo queda en `trades_log.csv`.
+4. **Para operar de verdad,** genera las claves de API si no las tienes:
+   ```bash
+   java -cp target/polymarket-copy-bot-1.0.0.jar com.polybot.tools.RegenerateApiKey
+   ```
+   Pega las tres líneas que imprime en tu `.env` (nunca en el código ni en un issue), rellena `PRIVATE_KEY` y `POLY_FUNDER_ADDRESS` y cambia a `DRY_RUN=false`. `DRY_RUN` solo admite `true` o `false`: con cualquier otro valor, el bot no arranca.
 
-**5. Compila y arranca.**
+## Qué guarda `trades_log.csv`
 
-```bash
-mvn package
-java -jar target/polymarket-copy-bot-1.0.0.jar
-```
-
-Arráncalo desde esta carpeta, porque el bot busca `place_order.py` y el `.env` en la carpeta desde la que lo lanzas.
-
-A partir de ahí verás en la consola todo lo que detecta y cada apuesta que hace (o que haría, si lo dejaste en modo prueba). Además, cada apuesta queda apuntada en `trades_log.csv`. Si quieres guardar también lo que sale por consola en un archivo:
-
-```bash
-java -jar target/polymarket-copy-bot-1.0.0.jar 2>&1 | tee -a bot.log
-```
-
-## Dejarlo funcionando solo
-
-Las cuentas buenas apuestan a cualquier hora, así que lo suyo es dejar el bot corriendo en un servidor barato (una VM) las 24 horas. Aquí entra un detalle importante: **Polymarket bloquea las conexiones que vienen de servidores en la nube** (las IPs de los centros de datos como Hetzner, AWS, Google Cloud, etc., porque las asocia a bots). Desde tu casa no pasa nada, pero desde un servidor alquilado la conexión se rechaza.
-
-La solución es un **"proxy residencial"**: un servicio que hace que tu servidor en la nube aparente conectarse desde una casa normal (hay opciones por unos 5 $/mes). No es nada turbio, es lo habitual para que un bot en la nube no parezca un bot. Si en vez de un servidor dejas el bot corriendo en tu propio ordenador, no necesitas nada de esto.
-
-Para dejarlo en segundo plano en la VM:
-
-```bash
-screen -dmS bot bash -lc "cd ~/Polymarket-tools/polymarket-copy-bot && java -jar target/polymarket-copy-bot-1.0.0.jar 2>&1 | tee -a bot.log"
-```
+Una fila por decisión, separando lo **solicitado** de lo **ejecutado**: precio visto y precio límite, lo que lleva la cuenta seguida, el tope del tramo, el importe solicitado, el **estado** (`SIMULADA`, `LLENADA`, `PARCIAL`, `SIN_CONTRAPARTIDA`, `ERROR` u `OMITIDA: motivo`), las acciones llenadas, lo **pagado** y el identificador de la orden.
 
 ## Cómo elegir a quién copiar
 
-Esto es lo más importante y donde se gana o se pierde. No vale copiar a cualquiera que vaya ganando. Lo que funciona es seguir a cuentas que:
+Es lo más importante. Busca cuentas que:
 
-- **Apuestan y esperan** (entran una vez y aguantan hasta que se resuelve), no a las que entran y salen en segundos. Si una cuenta opera tan rápido que el precio cambia en 2 segundos, cuando tu bot llegue a copiarla ya será tarde y solo pillarás sus malas jugadas.
-- **Ganan de forma consistente en relación a lo que mueven**, no por mover cantidades astronómicas (eso suele ser un creador de mercado, no alguien con ventaja real).
+- **Compran y esperan** al resultado, no las que entran y salen en segundos: cuando tu bot llegue, el precio ya habrá cambiado.
+- **Ganan de forma consistente en relación a lo que mueven**, no por mover cantidades enormes (eso suele ser un creador de mercado).
 - **Tienen historial de sobra**, no diez apuestas con suerte.
 
 ## Lo que este bot NO hace
 
-- **No vende.** Si la cuenta que sigues cierra su posición, el bot no lo copia. Solo copia entradas.
-- **No recoge las ganancias** automáticamente cuando un mercado se resuelve a tu favor (eso se hace activando una opcion en tu cuenta de polymarket).
-- No tiene pantalla bonita ni gráficas: todo va a la consola y a `trades_log.csv`.
+- **No vende.** Si la cuenta seguida cierra su posición, el bot no lo copia.
+- **No cobra las ganancias** automáticamente cuando un mercado se resuelve (se activa en tu cuenta de Polymarket).
+- **No reintenta** una compra que no se llenó: espera a la siguiente compra de la cuenta seguida.
 
-## Un par de detalles técnicos que conviene saber
+## Pruebas
 
-- Polymarket cambió su sistema de órdenes a finales de abril de 2026 (CLOB V2). Por eso este bot usa la librería `py-clob-client-v2` y no la antigua, que ya no funciona, y vigila el contrato de exchange nuevo (los antiguos ya no tienen actividad).
-- El proxy residencial solo hace falta si ejecutas el bot en un servidor en la nube (IP de centro de datos, que Polymarket rechaza). Desde tu propio PC en casa no necesitas ninguno. Aparte de esto, ten en cuenta que Polymarket no está disponible para residentes de EEUU por motivos legales.
+```bash
+mvn test                                   # presupuesto, DRY_RUN, estado tras reinicio, RPC oculto
+python -m unittest discover -s tests       # place_order.py con un cliente simulado
+```
 
 ## Aviso
 
-Esto opera con dinero real y hace lo que detecta sin preguntar. Empieza siempre en modo prueba, luego con 5-10 $ hasta que te fíes. Si vas a poner más, entiende el código antes. Sin garantías de ningún tipo.
+Opera con dinero real y actúa sin preguntar. Empieza en modo prueba, luego con importes mínimos. Si vas a poner más, entiende el código antes. Sin garantías de ningún tipo.

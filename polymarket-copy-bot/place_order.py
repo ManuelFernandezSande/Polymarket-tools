@@ -1,105 +1,100 @@
 #!/usr/bin/env python3
 """
-Coloca una orden en Polymarket CLOB usando py-clob-client-v2 (CLOB V2).
+Envia UNA compra a Polymarket (CLOB V2) y devuelve lo que se ejecuto de verdad.
 
-Llamado desde Java:
-    python place_order.py <tokenId> <BUY|SELL> <priceCents> <amountUsdc>
+Llamado desde el bot en Java:
+    python place_order.py <tokenId> BUY <precio_limite 0-1> <importe_usdc>
 
-Polymarket migro a CLOB V2 el 2026-04-28. El SDK antiguo py-clob-client firma
-con dominio EIP-712 viejo y la API V2 lo rechaza (order_version_mismatch),
-por lo que aqui se usa py-clob-client-v2.
+- Orden FAK (fill-and-kill): se compra lo que haya en el libro a <precio_limite> o menos,
+  hasta <importe_usdc>, y el resto se cancela al momento. Nunca queda una orden abierta.
+- Solo compras: el bot no copia ventas.
+- No sube la orden al minimo de acciones del mercado: si <importe_usdc> no llega al
+  minimo, responde ERROR sin enviar nada (el presupuesto lo controla el bot en Java).
 
-Polymarket bloquea las IPs de centros de datos (servidores en la nube). Si lo
-ejecutas en un servidor alquilado, configura un proxy residencial en el .env
-(PROXY_URL). Desde un PC normal en casa no hace falta.
+Escribe UNA linea JSON en la salida, que el bot lee:
+  {"status": "LLENADA" | "PARCIAL" | "SIN_CONTRAPARTIDA" | "ERROR",
+   "order_id": "...", "filled_shares": x, "paid_usdc": y, "error": "..."}
+
+Usa py-clob-client-v2 (comprobado contra la interfaz de la version 1.2.2). ATENCION: este envio de ordenes no se ha probado de extremo a
+extremo con dinero real en esta version; empieza con DRY_RUN=true y luego importes minimos.
 """
+import json
 import os
 import sys
-import json
 
 from dotenv import load_dotenv
 
-# Carga .env del cwd o del directorio del script
 load_dotenv()
 load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 
-PROXY_URL = os.environ.get("PROXY_URL", "").strip()
-if PROXY_URL:
-    os.environ["HTTP_PROXY"] = PROXY_URL
-    os.environ["HTTPS_PROXY"] = PROXY_URL
 
-sys.stdout.reconfigure(encoding="utf-8")
-
-# py-clob-client-v2 trae su propio httpx.Client que NO respeta HTTP_PROXY/HTTPS_PROXY.
-# Lo reemplazamos para que salga por el proxy configurado.
-if PROXY_URL:
-    import httpx
-    import py_clob_client_v2.http_helpers.helpers as _hh
-    _hh._http_client = httpx.Client(http2=True, proxy=PROXY_URL, timeout=30)
-
-from py_clob_client_v2 import ClobClient, OrderArgs, OrderType
-from py_clob_client_v2.clob_types import ApiCreds, PartialCreateOrderOptions
-
-PRIVATE_KEY    = os.environ["PRIVATE_KEY"]
-FUNDER         = os.environ["POLY_FUNDER_ADDRESS"]
-API_KEY        = os.environ["POLY_API_KEY"]
-API_SECRET     = os.environ["POLY_API_SECRET"]
-API_PASSPHRASE = os.environ["POLY_API_PASSPHRASE"]
-SIGNATURE_TYPE = int(os.environ.get("POLY_SIGNATURE_TYPE", "2"))
-
-if not PRIVATE_KEY.startswith("0x"):
-    PRIVATE_KEY = "0x" + PRIVATE_KEY
+def out(status, order_id="", filled_shares=0.0, paid_usdc=0.0, error=""):
+    print(json.dumps({"status": status, "order_id": order_id, "filled_shares": round(filled_shares, 6),
+                      "paid_usdc": round(paid_usdc, 6), "error": error}))
+    sys.exit(0 if status != "ERROR" else 1)
 
 
 def main():
-    if len(sys.argv) != 5:
-        print(json.dumps({"error": "Uso: place_order.py <tokenId> <side> <priceCents> <amountUsdc>"}))
-        sys.exit(1)
-
+    if len(sys.argv) != 5 or sys.argv[2].upper() != "BUY":
+        out("ERROR", error="uso: place_order.py <tokenId> BUY <precio_limite 0-1> <importe_usdc>")
     token_id = sys.argv[1]
-    side_str = sys.argv[2].upper()
-    price_cents = float(sys.argv[3])
-    amount_usdc = float(sys.argv[4])
+    try:
+        limit = round(float(sys.argv[3]), 2)
+        amount = round(float(sys.argv[4]), 2)
+    except ValueError:
+        out("ERROR", error="precio o importe no numericos")
+    if not (0 < limit < 1):
+        out("ERROR", error="precio limite fuera de rango: %s" % limit)
+    if amount <= 0:
+        out("ERROR", error="importe no positivo")
 
-    price = round(price_cents / 100.0, 2)
-    if price <= 0 or price >= 1:
-        print(json.dumps({"error": f"Precio fuera de rango: {price}"}))
-        sys.exit(1)
+    for var in ("PRIVATE_KEY", "POLY_FUNDER_ADDRESS", "POLY_API_KEY", "POLY_API_SECRET", "POLY_API_PASSPHRASE"):
+        if not os.environ.get(var):
+            out("ERROR", error="falta %s en el .env" % var)
 
-    side = "BUY" if side_str == "BUY" else "SELL"
+    from py_clob_client_v2 import ClobClient, OrderType
+    from py_clob_client_v2.clob_types import ApiCreds, MarketOrderArgs, PartialCreateOrderOptions
 
-    # Minimo 5 shares por mercado (regla del CLOB de Polymarket)
-    size = round(amount_usdc / price, 2)
-    if size < 5.0:
-        size = 5.0
-
+    key = os.environ["PRIVATE_KEY"]
     client = ClobClient(
-        host="https://clob.polymarket.com",
-        chain_id=137,
-        key=PRIVATE_KEY,
-        funder=FUNDER,
-        signature_type=SIGNATURE_TYPE,
-        creds=ApiCreds(api_key=API_KEY, api_secret=API_SECRET, api_passphrase=API_PASSPHRASE),
-    )
+        host="https://clob.polymarket.com", chain_id=137,
+        key=key if key.startswith("0x") else "0x" + key,
+        funder=os.environ["POLY_FUNDER_ADDRESS"],
+        signature_type=int(os.environ.get("POLY_SIGNATURE_TYPE", "2")),
+        creds=ApiCreds(api_key=os.environ["POLY_API_KEY"], api_secret=os.environ["POLY_API_SECRET"],
+                       api_passphrase=os.environ["POLY_API_PASSPHRASE"]))
+
+    # minimo de acciones por orden del mercado (viene en el libro); 5 si no se puede leer
+    try:
+        book = client.get_order_book(token_id)
+        raw = book.get("min_order_size") if isinstance(book, dict) else getattr(book, "min_order_size", None)
+        min_size = float(raw) if raw else 5.0
+    except Exception:
+        min_size = 5.0
+    if amount / limit < min_size - 1e-9:
+        out("ERROR", error="el importe (%.2f $ a %.2f) no llega al minimo de %g acciones" % (amount, limit, min_size))
 
     try:
-        neg_risk = client.get_neg_risk(token_id)
-        tick_size = client.get_tick_size(token_id)
-        order_args = OrderArgs(token_id=token_id, price=price, size=size, side=side)
-        resp = client.create_and_post_order(
-            order_args,
-            PartialCreateOrderOptions(neg_risk=neg_risk, tick_size=tick_size),
-            order_type=OrderType.GTC,
-        )
-        ok = bool(resp.get("success")) if isinstance(resp, dict) else False
-        if ok:
-            print(json.dumps({"success": True, "response": resp, "size": size, "price": price}))
-        else:
-            print(json.dumps({"error": "post sin success", "response": resp}))
-            sys.exit(1)
+        opts = PartialCreateOrderOptions(neg_risk=client.get_neg_risk(token_id), tick_size=client.get_tick_size(token_id))
+        resp = client.create_and_post_market_order(
+            MarketOrderArgs(token_id=token_id, amount=amount, side="BUY", price=limit, order_type=OrderType.FAK), opts,
+            order_type=OrderType.FAK)
     except Exception as e:
-        print(json.dumps({"error": str(e)}))
-        sys.exit(1)
+        msg = str(e)
+        if "no orders found to match" in msg.lower():
+            out("SIN_CONTRAPARTIDA", error=msg[:300])   # el precio se fue por encima del limite
+        out("ERROR", error=msg[:300])
+
+    if not isinstance(resp, dict):
+        out("ERROR", error="respuesta inesperada: %s" % str(resp)[:300])
+    order_id = str(resp.get("orderID") or resp.get("orderId") or "")
+    shares = float(resp.get("takingAmount") or 0)   # acciones recibidas
+    paid = float(resp.get("makingAmount") or 0)     # USDC pagados
+    if not resp.get("success", True) or resp.get("errorMsg"):
+        out("ERROR", order_id, shares, paid, error=str(resp.get("errorMsg") or resp)[:300])
+    if shares <= 0 or paid <= 0:
+        out("SIN_CONTRAPARTIDA", order_id)
+    out("LLENADA" if paid >= amount - 0.01 else "PARCIAL", order_id, shares, paid)
 
 
 if __name__ == "__main__":

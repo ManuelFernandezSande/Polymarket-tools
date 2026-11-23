@@ -3,7 +3,6 @@ package com.polybot.monitor;
 import com.polybot.config.BotConfig;
 import com.polybot.executor.TradeExecutor;
 import com.polybot.model.DetectedTrade;
-import com.polybot.parser.PolymarketParser;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.web3j.protocol.Web3j;
@@ -13,12 +12,13 @@ import org.web3j.protocol.core.methods.response.EthLog;
 import org.web3j.protocol.core.methods.response.Log;
 import org.web3j.protocol.http.HttpService;
 import java.math.BigInteger;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Monitoriza los eventos OrderFilled del exchange de Polymarket (CLOB V2) en Polygon.
+ * Monitoriza los eventos OrderFilled de los tres exchanges de Polymarket en Polygon.
  *
  * En vez de filtrar por tx.getFrom() (que es el relayer, no el usuario), escuchamos
  * el evento OrderFilled, que lleva la wallet real del dueño de cada orden.
@@ -40,16 +40,21 @@ import java.util.concurrent.Executors;
  * ademas, en ese evento el token puede ser el del outcome contrario.
  *
  * Los exchanges V1 (anteriores a 2026-04-28) ya no emiten eventos y usaban otro formato,
- * asi que no se vigilan.
+ * asi que no se vigilan. Las ventas no se copian: el bot solo replica compras.
  */
 public class WalletMonitor {
 
     private static final Logger log = LoggerFactory.getLogger(WalletMonitor.class);
 
-    // Exchange de Polymarket vigente desde la migracion a CLOB V2 (2026-04-28)
-    private static final String EXCHANGE_V2 = "0xe111180000d2663c0091e4f400237545b87b996b";
+    // Exchanges de Polymarket que emiten OrderFilled (lista oficial: docs.polymarket.com/resources/contracts).
+    // Los tres usan el mismo evento y el mismo formato de datos (comprobado on-chain el 23-nov-2026).
+    // Antes solo se vigilaba el primero y se perdian ~17% de las compras (mercados Neg Risk y ExchangeV3).
+    static final List<String> EXCHANGES = Arrays.asList(
+            "0xe111180000d2663c0091e4f400237545b87b996b",   // CTF Exchange
+            "0xe2222d279d744050d28e00520010520000310f59",   // Neg Risk CTF Exchange (mercados de varios resultados)
+            "0xe3333700ca9d93003f00f0f71f8515005f6c00aa");  // ExchangeV3 (Polymarket Protocol V2)
 
-    // Topic del evento OrderFilled del exchange V2
+    // Topic del evento OrderFilled
     private static final String ORDER_FILLED_TOPIC_V2 =
             "0xd543adfd945773f1a62f74f0ee55a5e3b9b1a28262980ba90b1a89f2ea84d8ee";
 
@@ -59,7 +64,6 @@ public class WalletMonitor {
     private static final BigInteger MAX_BLOCKS_PER_QUERY = BigInteger.valueOf(50);
 
     private final BotConfig        config;
-    private final PolymarketParser parser;
     private final TradeExecutor    executor;
     private static final int POLL_INTERVAL_MS = 6000; // Consultar cada 6 segundos (~3 bloques)
 
@@ -67,15 +71,14 @@ public class WalletMonitor {
     private final Web3j            web3j;
     private final ExecutorService  threadPool = Executors.newFixedThreadPool(10);
 
-    public WalletMonitor(BotConfig config, PolymarketParser parser, TradeExecutor executor) {
+    public WalletMonitor(BotConfig config, TradeExecutor executor) {
         this.config   = config;
-        this.parser   = parser;
         this.executor = executor;
         this.web3j    = Web3j.build(new HttpService(config.getPolygonRpcUrl()));
     }
 
     public void start() throws Exception {
-        log.info("Conectando a Polygon: {}", config.getPolygonRpcUrl());
+        log.info("Conectando a Polygon: {}", config.maskedRpcUrl());   // sin la clave del RPC
         log.info("Escuchando eventos OrderFilled para {} wallets objetivo...",
                 config.getTargetWallets().size());
         // Obtener bloque actual como punto de partida
@@ -120,7 +123,7 @@ public class WalletMonitor {
             EthFilter filter = new EthFilter(
                     DefaultBlockParameter.valueOf(from),
                     DefaultBlockParameter.valueOf(to),
-                    EXCHANGE_V2
+                    EXCHANGES
             );
             filter.addSingleTopic(ORDER_FILLED_TOPIC_V2);
 
