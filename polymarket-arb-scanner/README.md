@@ -1,6 +1,6 @@
 # Polymarket Arb Scanner
 
-Un buscador de "dinero gratis" matemático en Polymarket. No apuesta: solo encuentra las oportunidades y mide cuánto duran, para saber si darían tiempo a aprovecharlas.
+Un buscador de arbitrajes en Polymarket: momentos en que comprar todos los resultados de una votación cuesta menos de lo que paga el ganador. No apuesta: encuentra las oportunidades, calcula si sobreviven a las comisiones y cuánto dinero cabe, y mide cuánto duran. En las pruebas reales, casi nunca sobrevivieron a las comisiones (ver más abajo).
 
 ## Qué es esto del arbitraje
 
@@ -24,7 +24,7 @@ Cada pocos segundos:
    - **Cuánto dinero puedes meter.** Recorre la lista de órdenes de venta de cada candidato y sigue "comprando" lotes (una acción de cada candidato) mientras cada lote extra siga dejando beneficio después de comisiones. Así sabes cuánto cabe de verdad, no solo al mejor precio.
    - **Cuánto ganarías** en dólares.
    - **Hasta cuándo queda bloqueado el dinero** (la fecha en que se resuelve la votación) y la **rentabilidad anualizada**, para que puedas compararlo con dejar el dinero en otro sitio.
-5. Se queda mirándolo unos segundos para ver **cuánto tiempo dura** la oportunidad antes de desaparecer.
+5. Si se sostiene, sigue mirándolo unos segundos y mide **cuánto tiempo sigue siendo rentable después de comisiones**: el intervalo empieza en la detección y se cierra en la primera foto en que deja de ser rentable (si luego reaparece, no se suma).
 
 Un ejemplo de lo que escribe:
 
@@ -36,7 +36,9 @@ Un ejemplo de lo que escribe:
    VEREDICTO: NO: se lo comen las comisiones
 ```
 
-Los veredictos posibles son: **se sostiene**, **se lo comen las comisiones**, **no hay liquidez** (menos de las 5 acciones mínimas que exige Polymarket por orden) y **dudoso** (la fecha de fin ya pasó y la votación sigue sin resolverse, señal de que hay algún lío).
+Los veredictos posibles son: **se sostiene**, **se lo comen las comisiones**, **no hay liquidez** (menos de las 5 acciones mínimas que exige Polymarket por orden), **dudoso** (la fecha de fin ya pasó y la votación sigue sin resolverse, señal de que hay algún lío) y **datos insuficientes** (algún mercado cobra comisión pero no publica su tarifa: no se puede afirmar que deje beneficio, y nunca se supone que la comisión es cero).
+
+Tampoco se analizan votaciones en las que algún resultado ya cerró sin que se pueda confirmar que acabó en "no": faltaría un dato para asegurar que la cesta cubre todos los resultados.
 
 Todo lo que encuentra lo guarda en `arb_opps.csv`.
 
@@ -90,11 +92,19 @@ Después de un día, mira el archivo `arb_opps.csv` y fíjate en:
 - **Cuántas salen con veredicto "se sostiene".** El resto no vale.
 - **Cuánto se gana en ellas** (`net_profit_usd`) y **cuánto dinero cabe** (`cost_usd`). Si son céntimos, no compensa el esfuerzo.
 - **Cuánto tiempo queda bloqueado el dinero** (`days_locked`) y la **rentabilidad anualizada** (`annualized_pct`). Un 2% en dos años es peor que una cuenta remunerada.
-- **Cuánto duran.** Si desaparecen en menos de dos segundos, tu conexión no llegará a tiempo.
+- **Cuánto duran** (`persistence_secs`, con margen neto) y si el seguimiento terminó porque la oportunidad se cerró (`persistence_closed`). Si desaparecen en menos de dos segundos, tu conexión no llegará a tiempo. `ts_detected` es la hora de la primera detección.
 
 Una limitación: el cálculo supone que compras todo a la vez a los precios de ese instante. En la realidad los precios se mueven mientras envías las órdenes, así que tómalo como el máximo teórico.
 
 Si ves bastantes oportunidades con buen margen y que duran lo suficiente, quizá merezca la pena dar el paso de construir un programa que apueste de verdad. Si no, mejor dedicar el esfuerzo a otra cosa.
+
+## Pruebas
+
+```bash
+python -m unittest discover -s tests
+```
+
+Comprueban, sin conexión, que una comisión desconocida da "datos insuficientes", que se descartan las votaciones con un resultado cerrado sin confirmar, el margen neto por lote y el recorrido del libro.
 
 ## Aviso
 

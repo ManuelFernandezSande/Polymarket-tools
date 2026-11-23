@@ -4,41 +4,49 @@
   <img src="./assets/chart.svg" alt="Polymarket Tools" width="100%">
 </p>
 
-Una colección de herramientas para operar e investigar en [Polymarket](https://polymarket.com), el mercado de predicciones donde la gente apuesta sobre si pasará o no algo (unas elecciones, el precio del Bitcoin, etc.).
+Tres herramientas para investigar y operar en [Polymarket](https://polymarket.com), el mercado de predicciones donde la gente apuesta sobre si pasará o no algo (unas elecciones, el precio del Bitcoin, etc.).
 
-Son tres proyectos independientes. Cada uno tiene su propia carpeta y su propio README con los detalles. Aquí va el resumen de qué hace cada uno:
+| Herramienta | Qué hace | ¿Necesita claves? | Qué produce |
+| :-- | :-- | :-- | :-- |
+| [**Arb scanner**](./polymarket-arb-scanner) | Busca votaciones en las que comprar todos los resultados cuesta menos de lo que paga el ganador, y calcula si sobrevive a las comisiones | No | `arb_opps.csv`: margen bruto y neto, dinero que cabe, días bloqueado y veredicto |
+| [**Data tools**](./polymarket-data-tools) | Recoge precios, operaciones y ganadores oficiales, y prueba estrategias "en falso" | No | `book_samples.csv`, `trades.csv`, `market_outcomes.csv`, `paper_trades.csv` |
+| [**Copy bot**](./polymarket-copy-bot) | Copia las compras de las cuentas que elijas, con un tope de 4 $ por mercado | Solo para operar de verdad (`--test` funciona sin claves) | `trades_log.csv`: lo solicitado y lo ejecutado |
 
-## 📋 [polymarket-copy-bot](./polymarket-copy-bot)
+Cada carpeta tiene su propio README con los detalles.
 
-Un bot que **vigila las apuestas de otras personas y las copia automáticamente**.
+## 🔍 Arb scanner: el ejemplo que explica para qué sirve
 
-La idea es sencilla: hay cuentas en Polymarket que ganan dinero de forma consistente. En vez de intentar adivinar tú, el bot detecta cuándo una de esas cuentas hace una apuesta y hace la misma con tu dinero, al instante. Tú eliges a quién seguir. Es MUY IMPORTANTE seleccionar bien la cuenta a seguir. Este bot esta hecho para seguir cuentas que hacen buy-and-hold, es decir, compran las acciones y esperan al resultado de las apuestas, no venden las acciones cuando suben de precio, ni cuando las vende la cuenta.
+En una votación con varios candidatos solo gana uno, así que comprar una acción de cada candidato paga 1 $ pase lo que pase. Si la suma de los precios baja de 1 $, parece dinero regalado. El escáner busca esos descuadres y responde a lo que importa: **¿queda beneficio después de pagar la comisión de cada compra, cuánto dinero cabe y cuánto tiempo?**
 
-Está hecho en Java (para vigilar) y Python (para apostar).
+En pruebas reales de noviembre de 2026, con unas 145 votaciones vigiladas, solo aparecieron descuadres en las de inflación anual del Reino Unido y de Sudáfrica. En una prueba quedaban entre 0,4 y 1,5 céntimos por lote tras comisiones, con 12–20 lotes disponibles (unos 0,05–0,20 $ de beneficio y el dinero bloqueado dos meses). En otra, las 9 veces que saltó el veredicto fue **"se lo comen las comisiones"**. El arbitraje aparece, pero casi nunca sobrevive.
 
-## 📊 [polymarket-data-tools](./polymarket-data-tools)
+## 📊 Data tools
 
-Dos herramientas para **investigar antes de arriesgar dinero**:
+- Un **recolector** que guarda los precios de los mercados cada pocos segundos, todas sus operaciones y el ganador según la **resolución oficial** (nunca deducido del precio).
+- Un **simulador** que prueba una estrategia "en falso": simula la compra recorriendo el libro de órdenes, con la comisión real del mercado, y espera a la resolución oficial para apuntar el resultado.
 
-- Un **recolector** que va guardando los precios de los mercados cada pocos segundos, igual que un meteorólogo registra el tiempo. Con esos datos puedes estudiar patrones después.
-- Un **simulador** que prueba una estrategia "en falso": detecta cuándo apostaría y apunta si habría ganado o perdido, pero sin gastar un céntimo real. Sirve para saber si una idea funciona de verdad antes de jugarte el dinero.
+## 📋 Copy bot
 
-Ambas en Python.
+Vigila la blockchain y, cuando una de las cuentas que sigues compra, compra lo mismo con un tamaño que tú controlas (de 1 $ a 4 $ por mercado según cuánto meta esa cuenta). Está pensado para seguir cuentas que compran y esperan al resultado: no copia ventas. **El envío de órdenes reales no se ha probado de extremo a extremo en esta versión:** empieza en modo prueba.
 
-## 🔍 [polymarket-arb-scanner](./polymarket-arb-scanner)
+Java para vigilar, Python para comprar.
 
-Un buscador de **"dinero gratis" matemático** (arbitraje). Importante aclarar que solo lo busca, no es un generador de dinero gratis; y cuando lo encuentra, suele ser a largo plazo y para ganar un porcentaje muy bajo del dinero invertido.
+## Pruebas
 
-A veces, en una votación con varios candidatos, los precios se descuadran de tal forma que comprando un poquito de todos los resultados garantizas ganar pase lo que pase. Esta herramienta rastrea esos descuadres y mide cuánto duran, para saber si darían tiempo a aprovecharlos.
+Cada herramienta tiene pruebas que no necesitan claves ni conexión, y GitHub las ejecuta en cada cambio (`.github/workflows/tests.yml`):
 
-En Python.
+```bash
+cd polymarket-copy-bot && mvn test && python -m unittest discover -s tests
+cd polymarket-data-tools && python -m unittest discover -s tests
+cd polymarket-arb-scanner && python -m unittest discover -s tests
+```
 
 ---
 
 ## ⚠️ Importante
 
-Esto es **dinero real** y conlleva **riesgo real**. Ninguna de estas herramientas garantiza ganancias; de hecho, la mayoría de "estrategias seguras" dejan de serlo en cuanto entran en juego las comisiones y la competencia de otros bots más rápidos.
+Esto es **dinero real** y conlleva **riesgo real**. Ninguna de estas herramientas garantiza ganancias; la mayoría de "estrategias seguras" dejan de serlo en cuanto entran en juego las comisiones y la competencia de otros bots más rápidos.
 
-Cada carpeta explica sus propios riesgos. Úsalo bajo tu responsabilidad, empieza siempre con cantidades pequeñas, y no metas dinero que no puedas perder.
+Polymarket limita el acceso según el país y la red: consulta sus [condiciones y restricciones](https://docs.polymarket.com/) antes de usarlo. Cada carpeta explica sus propios riesgos. Empieza siempre con cantidades pequeñas y no metas dinero que no puedas perder.
 
-Sin garantías. Licencia MIT (ver [LICENSE](./LICENSE)): cógelo, modifícalo y úsalo como quieras.
+Sin garantías. Licencia MIT (ver [LICENSE](./LICENSE)).

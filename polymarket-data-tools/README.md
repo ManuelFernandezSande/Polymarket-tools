@@ -8,7 +8,7 @@ Ninguna de las dos necesita tus claves ni toca tu dinero: solo leen información
 
 ## El recolector (`collector.py`)
 
-Imagina un meteorólogo que apunta la temperatura cada diez minutos para luego estudiar el clima. Esto hace lo mismo pero con los mercados de Polymarket: cada pocos segundos guarda los precios de cada mercado, y cuando un mercado termina, guarda también el historial completo de operaciones y quién ganó.
+Imagina un meteorólogo que apunta la temperatura cada diez minutos para luego estudiar el clima. Esto hace lo mismo pero con los mercados de Polymarket: cada pocos segundos guarda los precios de cada mercado, y cuando un mercado termina, guarda también el historial completo de operaciones (API de datos v2 de Polymarket, recorriendo todas las páginas) y quién ganó según la **resolución oficial**.
 
 Con el tiempo acabas teniendo una base de datos con el precio, el volumen y el resultado de cientos de mercados. Eso es lo que necesitas para estudiar si una estrategia habría funcionado, con datos reales en vez de corazonadas.
 
@@ -16,7 +16,9 @@ Genera tres archivos:
 
 - **`book_samples.csv`** — los precios de cada mercado tomados cada pocos segundos.
 - **`trades.csv`** — todas las operaciones que ocurrieron en cada mercado, una a una.
-- **`market_outcomes.csv`** — quién ganó cada mercado.
+- **`market_outcomes.csv`** — quién ganó cada mercado, solo cuando Polymarket publica la resolución oficial.
+
+Lo que está pendiente (operaciones por descargar y ganadores por confirmar) se guarda en `data/collector_pendientes.json`, así que un reinicio no pierde nada. En el log se distingue un mercado con **cero operaciones** de una **consulta que falló** (que se reintenta).
 
 ### Por qué es útil
 
@@ -26,13 +28,19 @@ Para hacer pruebas honestas necesitas saber **el precio real al que habrías com
 
 ## El simulador (`paper_trader.py`)
 
-Esto prueba una estrategia "en falso": vigila los mercados en vivo, detecta cuándo apostaría según tus reglas, anota a qué precio habría entrado y, cuando el mercado termina, apunta si habría ganado o perdido. Pero **no apuesta de verdad**, no gasta nada.
+Esto prueba una estrategia "en falso": vigila los mercados en vivo, detecta cuándo apostaría según tus reglas, simula la compra y, cuando Polymarket publica la resolución oficial, apunta si habría ganado o perdido. Pero **no apuesta de verdad**, no gasta nada.
+
+La compra se simula como lo haría una orden real:
+
+- **Recorre el libro de órdenes.** Si a 0,50 $ solo hay 2 acciones y la apuesta necesita 10, las otras 8 se pagan a los precios siguientes; si no hay bastantes, la compra queda parcial.
+- **Usa la comisión real de cada mercado** (`tasa × p × (1 − p)` por acción). Si el mercado cobra pero no publica su tarifa, la fila queda como `comision_desconocida` y sin beneficio calculado.
+- **Espera a la resolución oficial,** aunque reinicies (las decisiones pendientes se guardan en `data/paper_pendientes.json`). Si a las 48 h no la hay, la fila queda como `sin_resolver`.
 
 Es el paso imprescindible antes de jugarte el dinero. Un estudio sobre datos pasados puede engañarte (es fácil encontrar patrones que solo funcionaron por casualidad). El simulador, en cambio, prueba la idea en vivo, con las condiciones reales del mercado en este momento. Si aquí no gana, en real tampoco.
 
 La estrategia que trae de ejemplo es de "momentum": mira si el precio de un mercado se ha movido en una dirección y apuesta a que seguirá. Para probar otra idea, solo tienes que cambiar una función del código (`signal`).
 
-Todo lo que decide queda apuntado en `paper_trades.csv`, con cuánto habría ganado o perdido en cada caso.
+Todo lo que decide queda apuntado en `paper_trades.csv`: acciones pedidas y conseguidas, precio medio, coste, comisión, ganador y beneficio neto.
 
 ### Un truco útil
 
@@ -85,15 +93,25 @@ screen -dmS paper     bash -lc "python paper_trader.py"
 
 ## Cosas a tener en cuenta
 
-- **Si lo corres en un servidor en la nube**, Polymarket puede bloquear parte de las consultas (las del historial de operaciones), porque rechaza las IPs de centros de datos. Si ves que el archivo `trades.csv` se queda vacío, necesitarás un proxy residencial (hay servicios por unos 5 $/mes); se configura en el `.env`. Desde tu propio ordenador en casa no hace falta.
-- **El simulador no es perfecto.** Da por hecho que tu orden se llena al precio que ve en ese instante. En la realidad, entre que ves el precio y tu orden llega, puede haberse movido un poco. Para medir ese desfase, lo ideal es comparar el simulador con un bot real funcionando a la vez.
-- **A veces Polymarket tarda horas en confirmar oficialmente quién ganó** un mercado. Mientras tanto, se puede deducir el ganador mirando el último precio: si el "sí" cerró muy alto, ganó el sí.
+- **Acceso:** Polymarket limita el acceso a sus servicios según el país y la red. Consulta sus [condiciones](https://docs.polymarket.com/) para tu caso.
+- **El simulador no es perfecto.** Usa el libro tal como está en el instante de la decisión. En la realidad, entre que ves el precio y tu orden llega, puede haberse movido. Para medir ese desfase, lo ideal es comparar el simulador con un bot real funcionando a la vez.
+- **El ganador nunca se deduce del precio.** Es tentador decir "si el sí cerró a 0,91, ganó el sí", pero un mercado abierto a 0,91 aún puede perder, y quedarse solo con los mercados que se resuelven rápido sesga la muestra a favor de los resultados esperados. En otro estudio, ese atajo convirtió una estrategia perdedora en un +5,6% aparente. Por eso aquí solo cuenta la resolución oficial.
 
 ---
 
 ## Hasta dónde puede crecer esto
 
 Tal cual están, son herramientas sencillas, pero son una buena base para cosas más ambiciosas: alimentar un modelo de inteligencia artificial que prediga ganadores, montar un panel web con gráficas en vivo, recibir avisos al móvil cuando aparezca una oportunidad, o ampliar la recogida a otras plataformas parecidas (Kalshi, Manifold...). El código está pensado para que añadir esas piezas sea fácil.
+
+---
+
+## Pruebas
+
+```bash
+python -m unittest discover -s tests
+```
+
+Comprueban, sin conexión, la paginación de la API v2, que un fallo no se confunda con cero operaciones, el ganador oficial (y que un mercado abierto a 0,91 no tenga ganador), la comisión y el recorrido del libro, y que las decisiones pendientes sobrevivan a un reinicio.
 
 ---
 

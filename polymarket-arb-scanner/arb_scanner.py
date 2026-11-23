@@ -88,7 +88,7 @@ CSV_HEADER = [
     "sum_best_asks", "gross_margin_pct", "fees_per_set_best",
     "net_margin_pct_best", "max_sets", "cost_usd", "fees_usd", "net_profit_usd",
     "verdict", "end_date", "days_locked", "annualized_pct",
-    "snapshot_secs", "persistence_secs", "min_sum_during_track", "max_sum_during_track",
+    "snapshot_secs", "persistence_secs", "persistence_closed", "min_net_per_set", "max_net_per_set",
 ]
 
 
@@ -113,14 +113,20 @@ def yes_price(market):
 
 
 def fee_params(market):
-    """(rate, exponent) de la comision taker del mercado; (0, 1) si no cobra."""
+    """
+    (rate, exponent) de la comision taker del mercado; (0, 1) si no cobra.
+    None si el mercado cobra pero no publica la tarifa: comision DESCONOCIDA, que
+    nunca se trata como cero (podria dar por rentable algo que no lo es).
+    """
     if not market.get("feesEnabled"):
         return 0.0, 1.0
     fs = market.get("feeSchedule") or {}
+    if fs.get("rate") is None:
+        return None
     try:
-        return float(fs.get("rate", 0)), float(fs.get("exponent", 1))
-    except Exception:
-        return 0.0, 1.0
+        return float(fs["rate"]), float(fs.get("exponent", 1))
+    except (TypeError, ValueError):
+        return None
 
 
 def fee_per_share(price, rate, exponent):
@@ -139,6 +145,9 @@ def tradable_markets(ev):
       candidatos sin nombre): no se pueden comprar, y si gana uno de ellos
       perderias todo.
     - Si algun sub-mercado ya cerro con YES, el evento esta decidido.
+    - Si un sub-mercado cerro y no se puede confirmar que acabo en NO (precio YES
+      ausente o distinto de 0), falta un dato para afirmar que la cesta cubre todos
+      los resultados: el evento se descarta.
     """
     if ev.get("negRisk") is not True:
         return None
@@ -146,7 +155,7 @@ def tradable_markets(ev):
     for m in ev.get("markets") or []:
         if m.get("closed"):
             yp = yes_price(m)
-            if yp is not None and yp > 0.5:
+            if yp is None or yp > 0.001:
                 return None
             continue
         if not m.get("active"):
@@ -262,10 +271,18 @@ def analyze(event, books):
     if s >= (1.0 - MIN_MARGIN) or s < (1.0 - MAX_MARGIN_FILTER):
         return None
     fees = [fee_params(m) for m in event["markets"]]
+    end_date, days = end_info(event)
+    unknown = sum(1 for f in fees if f is None)
+    if unknown:
+        return {
+            "n": len(books), "sum": s, "gross_pct": (1 - s) * 100, "fee_best": None, "net_pct_best": None,
+            "sets": 0.0, "cost": 0.0, "fees": 0.0, "net": 0.0,
+            "verdict": "DATOS INSUFICIENTES: %d mercado(s) cobran comision sin publicar la tarifa" % unknown,
+            "end_date": end_date, "days": days, "annual": None, "holds": False,
+        }
     fee_best = sum(fee_per_share(p, *fees[i]) for i, p in enumerate(best))
     sets, cost, fee_total = walk_books(books, fees)
     net = sets - cost - fee_total
-    end_date, days = end_info(event)
 
     if s + fee_best >= 1.0:
         verdict = "NO: se lo comen las comisiones"
@@ -285,7 +302,19 @@ def analyze(event, books):
         "fee_best": fee_best, "net_pct_best": (1 - s - fee_best) * 100,
         "sets": sets, "cost": cost, "fees": fee_total, "net": net,
         "verdict": verdict, "end_date": end_date, "days": days, "annual": annual,
+        "holds": verdict.startswith("SE SOSTIENE"),
     }
+
+
+def net_per_set(event, books):
+    """Margen neto (con comisiones) del mejor lote en una foto, o None si falta un dato."""
+    if any(b is None for b in books):
+        return None
+    fees = [fee_params(m) for m in event["markets"]]
+    if any(f is None for f in fees):
+        return None
+    best = [b[0][0] for b in books]
+    return 1.0 - sum(best) - sum(fee_per_share(p, *fees[i]) for i, p in enumerate(best))
 
 
 def main():
@@ -303,6 +332,7 @@ def main():
                 last_events_refresh = now
                 log("eventos cargados: %d" % len(events))
             for ev in events:
+                ts_detected = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
                 books, dt = snapshot(ev, pool)
                 a = analyze(ev, books)
                 if a is None:
@@ -310,42 +340,51 @@ def main():
                 days_txt = ("%.0f dias" % a["days"]) if a["days"] is not None else "?"
                 annual_txt = ("%.1f%%/ano" % a["annual"]) if a["annual"] is not None else "-"
                 log("[ARB?] %s | %s" % (ev["slug"], ev["title"]))
-                log("   n=%d suma=%.4f bruto=%.2f%% comision/lote=%.4f neto=%.2f%%" % (
-                    a["n"], a["sum"], a["gross_pct"], a["fee_best"], a["net_pct_best"]))
+                log("   n=%d suma=%.4f bruto=%.2f%% comision/lote=%s neto=%s" % (
+                    a["n"], a["sum"], a["gross_pct"],
+                    "?" if a["fee_best"] is None else "%.4f" % a["fee_best"],
+                    "?" if a["net_pct_best"] is None else "%.2f%%" % a["net_pct_best"]))
                 log("   cabe: %.0f lotes | pones $%.2f (+$%.2f comisiones) | ganas $%.2f" % (
                     a["sets"], a["cost"], a["fees"], a["net"]))
                 log("   dinero bloqueado hasta %s (%s) | rentabilidad anualizada %s" % (
                     a["end_date"] or "?", days_txt, annual_txt))
                 log("   VEREDICTO: %s" % a["verdict"])
 
+                # Persistencia del margen NETO (comisiones incluidas): se mide desde la
+                # deteccion hasta la primera foto en que deja de ser rentable, y ahi se
+                # cierra (si vuelve despues, no se suma). Solo si la oportunidad se sostiene.
                 t0 = time.time()
-                min_s = max_s = a["sum"]
-                last_alive = t0
-                for _ in range(PERSISTENCE_TICKS):
-                    time.sleep(1)
-                    b2, _ = snapshot(ev, pool)
-                    if any(b is None for b in b2):
-                        break
-                    s2 = sum(b[0][0] for b in b2)
-                    min_s = min(min_s, s2)
-                    max_s = max(max_s, s2)
-                    if s2 < (1.0 - MIN_MARGIN):
-                        last_alive = time.time()
-                persistence = last_alive - t0
+                n0 = net_per_set(ev, books)
+                min_n = max_n = n0
+                persistence, closed = 0.0, False
+                if a["holds"]:
+                    for _ in range(PERSISTENCE_TICKS):
+                        time.sleep(1)
+                        b2, _ = snapshot(ev, pool)
+                        n2 = net_per_set(ev, b2)
+                        if n2 is not None:
+                            min_n, max_n = min(min_n, n2), max(max_n, n2)
+                        if n2 is None or n2 <= 0:
+                            closed = True
+                            break
+                        persistence = time.time() - t0
+                fmt = lambda x: "" if x is None else round(x, 4)
                 with open(OUT, "a", newline="") as f:
                     csv.writer(f).writerow([
-                        datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                        ev["slug"], ev["title"], a["n"],
-                        round(a["sum"], 4), round(a["gross_pct"], 2), round(a["fee_best"], 4),
-                        round(a["net_pct_best"], 2), round(a["sets"], 2), round(a["cost"], 2),
-                        round(a["fees"], 2), round(a["net"], 2),
+                        ts_detected, ev["slug"], ev["title"], a["n"],
+                        round(a["sum"], 4), round(a["gross_pct"], 2), fmt(a["fee_best"]),
+                        "" if a["net_pct_best"] is None else round(a["net_pct_best"], 2),
+                        round(a["sets"], 2), round(a["cost"], 2), round(a["fees"], 2), round(a["net"], 2),
                         a["verdict"], a["end_date"],
                         "" if a["days"] is None else round(a["days"], 1),
                         "" if a["annual"] is None else round(a["annual"], 1),
-                        round(dt, 1), round(persistence, 1), round(min_s, 4), round(max_s, 4),
+                        round(dt, 1), round(persistence, 1) if a["holds"] else "",
+                        closed if a["holds"] else "", fmt(min_n), fmt(max_n),
                     ])
-                log("   persistio %.1fs | suma min=%.4f max=%.4f | cada foto tarda %.1fs" % (
-                    persistence, min_s, max_s, dt))
+                if a["holds"]:
+                    log("   margen neto vivo %.1fs%s | neto/lote min=%s max=%s | cada foto tarda %.1fs" % (
+                        persistence, " (cerrado)" if closed else " (seguia vivo al acabar el seguimiento)",
+                        fmt(min_n), fmt(max_n), dt))
             time.sleep(SCAN_INTERVAL_SECS)
         except Exception as e:
             log("ciclo error: %s" % e)
