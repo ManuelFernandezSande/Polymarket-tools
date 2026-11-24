@@ -5,7 +5,9 @@ comisiones y precio real de una compra recorriendo el libro.
 Todo lo que puede fallar distingue entre "la consulta fallo" (None) y "no hay nada"
 (lista vacia), para no confundir un error de red con cero operaciones.
 """
+import csv
 import json
+import os
 import time
 
 import requests
@@ -13,6 +15,24 @@ import requests
 GAMMA = "https://gamma-api.polymarket.com"
 CLOB = "https://clob.polymarket.com"
 DATA_V2 = "https://data-api.polymarket.com/v2"
+
+
+def ensure_csv_header(path, cols):
+    """Crea el CSV con su cabecera o, si ya existe, exige que tenga exactamente esas
+    columnas: no se mezclan filas nuevas con un CSV de una version anterior."""
+    cols = list(cols)
+    if os.path.exists(path) and os.path.getsize(path) > 0:
+        with open(path, newline="") as f:
+            first = next(csv.reader(f), [])
+        if first != cols:
+            raise SystemExit("%s tiene otras columnas (version anterior?). Renombralo o muevelo y vuelve a "
+                             "arrancar." % path)
+        return
+    d = os.path.dirname(path)
+    if d:
+        os.makedirs(d, exist_ok=True)
+    with open(path, "w", newline="") as f:
+        csv.writer(f).writerow(cols)
 
 
 def get_json(url, params=None, timeout=20, tries=3):

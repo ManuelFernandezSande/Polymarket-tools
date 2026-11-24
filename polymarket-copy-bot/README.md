@@ -2,7 +2,7 @@
 
 Un bot que vigila las compras de otras cuentas en Polymarket y las copia automáticamente, con un tope de gasto por mercado.
 
-> **Estado:** la detección de compras está probada en modo simulación contra la blockchain real (detectó 14 de 14 compras en una prueba). El **envío de órdenes reales no se ha probado de extremo a extremo** en esta versión. Empieza siempre con `DRY_RUN=true` y después con importes mínimos.
+> **Estado: experimental.** La detección de compras está probada en modo simulación contra la blockchain real (detectó 14 de 14 compras en una prueba). El **envío de órdenes reales no se ha probado de extremo a extremo** en esta versión: la lógica de presupuesto, órdenes pendientes y ExchangeV3 está cubierta por pruebas con un Polymarket simulado, no con órdenes de verdad. Empieza siempre con `DRY_RUN=true` y después con importes mínimos.
 
 ## La idea
 
@@ -17,7 +17,7 @@ Blockchain  →  Vigilante (Java)  →  Comprador (Python)  →  Polymarket
 ```
 
 - **La parte que vigila** (Java) escucha los tres exchanges de Polymarket (el normal, el *Neg Risk* de los mercados de varios resultados y el *ExchangeV3*) y detecta cuándo una cuenta seguida compra.
-- **La parte que compra** (Python, `place_order.py`) envía una orden **FAK** (*fill-and-kill*): compra lo que haya en el libro al precio límite o mejor y cancela el resto al momento. **Nunca deja órdenes abiertas.**
+- **La parte que compra** (Python, `place_order.py`) envía una orden **FAK** (*fill-and-kill*): compra lo que haya en el libro al precio límite o mejor y cancela el resto. Las compras detectadas en el ExchangeV3 se copian dirigiendo la orden a ese mismo exchange (`position_id` del SDK). En una muestra de 60 posiciones del ExchangeV3 (24-nov), la mitad no figuraban en la API de Polymarket que dice a qué mercado pertenece cada token, y parte de las que sí figuraban no tenían libro de órdenes. Esas compras no se copian: el bot las omite (`OMITIDA: mercado desconocido`) o `place_order.py` falla antes de enviar, sin gastar nada.
 
 ## Cuánto compra el bot
 
@@ -30,11 +30,15 @@ No copia el importe de la otra persona, que podría ser de miles de dólares. Aj
 | 5.000 $ o más  | 3 $ |
 | 20.000 $ o más | 4 $ |
 
-- **El tope de 4 $ por mercado se cumple siempre.** Polymarket exige un mínimo de acciones por orden (5 en la mayoría de mercados). Si a ese precio el mínimo cuesta más de lo que queda del tramo, el bot **no compra** y lo apunta como `OMITIDA`. Por ejemplo, a 0,60 $, 5 acciones cuestan 3 $: con 1 $ de tramo no compra; al llegar al tramo de 3 $ compra 3 $.
-- **Solo cuenta lo pagado de verdad.** Si una orden no se llena (nadie vende a ese precio) o falla, el tramo sigue abierto y se intentará con la siguiente compra de la cuenta seguida.
+- **El tope es de 4 $ por mercado, sumando «Sí» y «No».** Son tokens distintos, pero comparten presupuesto: si la cuenta seguida compra los dos lados, el bot no gasta 4 $ en cada uno, sino 4 $ en total.
+- **Cuenta lo gastado y lo reservado.** Disponible = tope del tramo − gastado − reservado en órdenes pendientes. Por ejemplo, con 3 $ gastados en «Sí» y 1 $ pendiente en «No», quedan 0 $; si esa orden acaba gastando 0,40 $ y se cancela el resto, vuelven a quedar 0,60 $.
+- **El mínimo de acciones nunca hace pasar del tope.** Polymarket exige un mínimo de acciones por orden (5 en la mayoría de mercados). Si a ese precio el mínimo cuesta más de lo que queda del tramo, el bot **no compra** y lo apunta como `OMITIDA`. Por ejemplo, a 0,60 $, 5 acciones cuestan 3 $: con 1 $ de tramo no compra; al llegar al tramo de 3 $ compra 3 $.
+- **Solo cuenta lo pagado de verdad.** Si una orden no se llena (nadie vende a ese precio) o Polymarket la rechaza, el tramo sigue abierto y se intentará con la siguiente compra de la cuenta seguida.
+- **Órdenes con resultado pendiente.** En algunos mercados Polymarket acepta la orden y da el resultado después (estado `delayed`). El bot reserva el importe entero, consulta la orden antes de cada nueva decisión y, cuando termina, suma lo pagado y libera el resto.
+- **Si se pierde la respuesta al enviar** (corte de red, error del servidor), la orden pudo llegar: queda como `DESCONOCIDO` y su importe sigue reservado, también tras reiniciar. Tienes que revisarla a mano en Polymarket y, si no llegó, quitarla de `pending` en el archivo de estado.
 - **Pagará como mucho 1 céntimo más** que el precio que pagó la cuenta seguida, y nunca más que `MAX_PRICE_CENTS`.
 - **Si dos cuentas que sigues compran lo mismo**, se suma lo que llevan entre las dos (los tramos se alcanzan antes), pero el tope sigue siendo 4 $.
-- **Recuerda lo acumulado tras un reinicio** (archivo `estado_copybot.json`).
+- **Recuerda lo acumulado y lo pendiente tras un reinicio** (archivo `estado_copybot.json`). La simulación usa archivos propios (`estado_copybot_simulacion.json` y `trades_log_simulacion.csv`), así que practicar en `DRY_RUN=true` no consume los tramos del modo real.
 
 Los importes están en `BudgetPlanner.java`.
 
@@ -66,7 +70,7 @@ java -jar target/polymarket-copy-bot-1.0.0.jar --test
    ```bash
    java -jar target/polymarket-copy-bot-1.0.0.jar 2>&1 | tee -a bot.log
    ```
-   Verás en la consola cada compra detectada y lo que el bot haría. Todo queda en `trades_log.csv`.
+   Verás en la consola cada compra detectada y lo que el bot haría. Todo queda en `trades_log_simulacion.csv`.
 4. **Para operar de verdad,** genera las claves de API si no las tienes:
    ```bash
    java -cp target/polymarket-copy-bot-1.0.0.jar com.polybot.tools.RegenerateApiKey
@@ -75,7 +79,9 @@ java -jar target/polymarket-copy-bot-1.0.0.jar --test
 
 ## Qué guarda `trades_log.csv`
 
-Una fila por decisión, separando lo **solicitado** de lo **ejecutado**: precio visto y precio límite, lo que lleva la cuenta seguida, el tope del tramo, el importe solicitado, el **estado** (`SIMULADA`, `LLENADA`, `PARCIAL`, `SIN_CONTRAPARTIDA`, `ERROR` u `OMITIDA: motivo`), las acciones llenadas, lo **pagado** y el identificador de la orden.
+Una fila por decisión, separando lo **solicitado** de lo **ejecutado**: mercado, token y exchange, precio visto y precio límite, lo que lleva la cuenta seguida en el mercado, el tope del tramo, el importe solicitado, el **estado** (`SIMULADA`, `LLENADA`, `PARCIAL`, `SIN_CONTRAPARTIDA`, `CANCELADA`, `PENDIENTE`, `DESCONOCIDO`, `ERROR` u `OMITIDA: motivo`), las acciones llenadas, lo **pagado** y el identificador de la orden. Una fila `PENDIENTE` no se reescribe al cerrarse la orden: el resultado final aparece en el log y en el archivo de estado.
+
+Si tienes un `trades_log.csv` de una versión anterior, el bot no arranca para no mezclar columnas: renómbralo o muévelo.
 
 ## Cómo elegir a quién copiar
 

@@ -10,7 +10,7 @@ Tres herramientas para investigar y operar en [Polymarket](https://polymarket.co
 | :-- | :-- | :-- | :-- |
 | [**Arb scanner**](./polymarket-arb-scanner) | Busca votaciones en las que comprar todos los resultados cuesta menos de lo que paga el ganador, y calcula si sobrevive a las comisiones | No | `arb_opps.csv`: margen bruto y neto, dinero que cabe, días bloqueado y veredicto |
 | [**Data tools**](./polymarket-data-tools) | Recoge precios, operaciones y ganadores oficiales, y prueba estrategias "en falso" | No | `book_samples.csv`, `trades.csv`, `market_outcomes.csv`, `paper_trades.csv` |
-| [**Copy bot**](./polymarket-copy-bot) | Copia las compras de las cuentas que elijas, con un tope de 4 $ por mercado | Solo para operar de verdad (`--test` funciona sin claves) | `trades_log.csv`: lo solicitado y lo ejecutado |
+| [**Copy bot**](./polymarket-copy-bot) | **Experimental.** Copia las compras de las cuentas que elijas, con un tope de 4 $ por mercado (sumando «Sí» y «No») | Solo para operar de verdad (`--test` funciona sin claves) | `trades_log.csv`: lo solicitado y lo ejecutado |
 
 Cada carpeta tiene su propio README con los detalles.
 

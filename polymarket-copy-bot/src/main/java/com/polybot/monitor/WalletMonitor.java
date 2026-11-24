@@ -206,7 +206,8 @@ public class WalletMonitor {
                     DetectedTrade.Side.YES, // solo compras; la logica de venta no esta implementada
                     priceCents,
                     usdcAmount,
-                    eventLog.getTransactionHash()
+                    eventLog.getTransactionHash(),
+                    eventLog.getAddress()   // exchange de origen: las compras del V3 se copian por position_id
             );
 
         } catch (Exception e) {

@@ -34,7 +34,7 @@ La compra se simula como lo haría una orden real:
 
 - **Recorre el libro de órdenes.** Si a 0,50 $ solo hay 2 acciones y la apuesta necesita 10, las otras 8 se pagan a los precios siguientes; si no hay bastantes, la compra queda parcial.
 - **Usa la comisión real de cada mercado** (`tasa × p × (1 − p)` por acción). Si el mercado cobra pero no publica su tarifa, la fila queda como `comision_desconocida` y sin beneficio calculado.
-- **Espera a la resolución oficial,** aunque reinicies (las decisiones pendientes se guardan en `data/paper_pendientes.json`). Si a las 48 h no la hay, la fila queda como `sin_resolver`.
+- **Espera a la resolución oficial,** aunque reinicies (las decisiones pendientes se guardan en `data/paper_trades_pendientes.json`, o `<nombre de PAPER_OUT>_pendientes.json`). Si a las 48 h no la hay, la fila queda como `sin_resolver`.
 
 Es el paso imprescindible antes de jugarte el dinero. Un estudio sobre datos pasados puede engañarte (es fácil encontrar patrones que solo funcionaron por casualidad). El simulador, en cambio, prueba la idea en vivo, con las condiciones reales del mercado en este momento. Si aquí no gana, en real tampoco.
 
@@ -44,7 +44,9 @@ Todo lo que decide queda apuntado en `paper_trades.csv`: acciones pedidas y cons
 
 ### Un truco útil
 
-Puedes lanzar varios simuladores a la vez con distintas reglas (por ejemplo, uno más agresivo y otro más conservador) y comparar cuál habría funcionado mejor. Solo tienes que darles archivos de salida distintos.
+Puedes lanzar varios simuladores a la vez con distintas reglas (por ejemplo, uno más agresivo y otro más conservador) y comparar cuál habría funcionado mejor. Solo tienes que darles archivos de salida distintos (`PAPER_OUT=agresiva.csv`, `PAPER_OUT=conservadora.csv`): cada uno guarda también sus propias decisiones pendientes y no se pisan.
+
+Si actualizas desde una versión anterior y tienes CSV antiguos, el programa se niega a añadir filas con columnas distintas: renombra o mueve el CSV viejo.
 
 ---
 

@@ -1,6 +1,8 @@
 package com.polybot;
 
 import com.polybot.config.BotConfig;
+import com.polybot.executor.MarketResolver;
+import com.polybot.executor.OrderGateway;
 import com.polybot.executor.TradeExecutor;
 import com.polybot.logger.TradeLogger;
 import com.polybot.model.DetectedTrade;
@@ -53,14 +55,22 @@ public class PolymarketBot {
     private static void runLocalDemo() throws Exception {
         File dir = Files.createTempDirectory("copybot-demo").toFile();
         BotConfig config = new BotConfig(null, List.of(), 5, 95, 0, true);
-        TradeExecutor executor = new TradeExecutor(config,
-                new TradeLogger(new File(dir, "trades_log.csv")), new File(dir, "estado_copybot.json"));
+        OrderGateway noOrders = new OrderGateway() {   // en modo prueba nunca se llama
+            public OrderGateway.Result buy(String t, double p, double a, boolean v3) { throw new IllegalStateException(); }
+            public OrderGateway.Result status(String id) { throw new IllegalStateException(); }
+        };
+        MarketResolver oneMarket = token -> "mercado-demo";   // los dos tokens son del mismo mercado
+        TradeExecutor executor = new TradeExecutor(config, new TradeLogger(new File(dir, "trades_log_simulacion.csv")),
+                new File(dir, "estado_copybot_simulacion.json"), noOrders, oneMarket);
         log.info("=== DEMO LOCAL (sin claves ni conexion; nada se envia) ===");
-        double[][] fills = {{300, 40}, {400, 40}, {1_500, 40}, {3_000, 40}, {20_000, 40}};   // {usdc, precio_cents}
-        for (double[] f : fills) {
+        // {usdc, precio_cents, lado}: la cuenta seguida compra Si y luego No del MISMO mercado
+        Object[][] fills = {{300.0, 40.0, "si"}, {1_700.0, 40.0, "si"}, {3_000.0, 40.0, "si"}, {20_000.0, 9.0, "no"}};
+        for (Object[] f : fills) {
+            String token = f[2].equals("si") ? "111" : "222";
             executor.execute(new DetectedTrade("0x000000000000000000000000000000000000dEmO", "demo",
-                    "123456789", DetectedTrade.Side.YES, f[1], f[0], "0xDEMO"));
+                    token, DetectedTrade.Side.YES, (double) f[1], (double) f[0], "0xDEMO"));
         }
-        log.info("=== Fin de la demo. CSV de ejemplo: {} ===", new File(dir, "trades_log.csv"));
+        log.info("=== Fin de la demo: el tope de 4 $ es para todo el mercado, sumando Si y No. CSV: {} ===",
+                new File(dir, "trades_log_simulacion.csv"));
     }
 }

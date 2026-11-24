@@ -7,13 +7,47 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.File;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class BudgetPlannerTest {
 
+    // ---------------------------------------------------------------- utilidades
+    /** Ordenes simuladas: respuestas de compra y de consulta preparadas de antemano. */
+    static final class FakeGateway implements OrderGateway {
+        final Deque<Result> buys = new ArrayDeque<>();
+        Result statusAnswer = Result.of("PENDIENTE", "", 0, 0);
+        final List<String> bought = new ArrayList<>();   // "token:importe"
+
+        public Result buy(String tokenId, double limitPrice, double amountUsdc, boolean v3) {
+            bought.add(tokenId + ":" + String.format(java.util.Locale.US, "%.2f", amountUsdc) + (v3 ? ":V3" : ""));
+            return buys.isEmpty() ? Result.of("LLENADA", "x", amountUsdc / limitPrice, amountUsdc) : buys.poll();
+        }
+
+        public Result status(String orderId) {
+            return statusAnswer;
+        }
+    }
+
+    static final MarketResolver ONE_MARKET = token -> "M";   // Si ("si") y No ("no") del mismo mercado
+
+    static TradeExecutor executor(Path dir, boolean dry, FakeGateway gw) {
+        BotConfig cfg = new BotConfig(null, List.of(), 5, 95, 0, dry);
+        return new TradeExecutor(cfg, new TradeLogger(dir.resolve("log.csv").toFile()),
+                dir.resolve("estado.json").toFile(), gw, ONE_MARKET);
+    }
+
+    static DetectedTrade buy(String token, double usdc, double priceCents) {
+        return new DetectedTrade("0xabc", "m", token, DetectedTrade.Side.YES, priceCents, usdc, "0x1");
+    }
+
+    // ---------------------------------------------------------------- reglas del presupuesto
     @Test
     void tramosDelReadme() {
         assertEquals(0, BudgetPlanner.targetTotal(499), 1e-9);
@@ -25,54 +59,114 @@ class BudgetPlannerTest {
 
     @Test
     void elMinimoDeAccionesNoSePasaDelTramo() {
-        // a 0,60 $, 5 acciones cuestan 3 $: con 1 $ de tramo no se compra
-        BudgetPlanner.Plan p = BudgetPlanner.plan(500, 0, 0.60, 5);
+        BudgetPlanner.Plan p = BudgetPlanner.plan(500, 0, 0.60, 5);   // 5 acciones a 0,60 = 3 $ > 1 $
         assertFalse(p.buy());
         assertTrue(p.skipReason.contains("minimo"));
-        // con 3 $ de tramo si
         p = BudgetPlanner.plan(5_000, 0, 0.60, 5);
         assertTrue(p.buy());
         assertEquals(3.0, p.amountUsdc, 1e-9);
     }
 
     @Test
-    void soloCompraLoQueFalta() {
-        BudgetPlanner.Plan p = BudgetPlanner.plan(20_000, 2.5, 0.10, 5);
-        assertTrue(p.buy());
-        assertEquals(1.5, p.amountUsdc, 1e-9);
-        assertFalse(BudgetPlanner.plan(20_000, 4.0, 0.10, 5).buy());
+    void cuatroDolaresConIncrementosA060(@TempDir Path dir) {
+        TradeExecutor ex = executor(dir, true, new FakeGateway());
+        for (double usdc : new double[]{500, 1_500, 3_000, 15_000, 50_000}) {
+            ex.execute(buy("si", usdc, 59));
+        }
+        assertTrue(ex.spentFor("M") <= 4.0 + 1e-9);
+        assertTrue(ex.spentFor("M") > 0);
     }
 
+    // ---------------------------------------------------------------- tope por MERCADO (Si + No)
+    @Test
+    void siYNoDelMismoMercadoCompartenLos4Dolares(@TempDir Path dir) {
+        FakeGateway gw = new FakeGateway();
+        TradeExecutor ex = executor(dir, false, gw);
+        ex.execute(buy("si", 20_000, 9));   // tramo de 4 $: compra 4 $ en Si
+        ex.execute(buy("no", 20_000, 9));   // antes compraba otros 4 $ en No (8 $ en total)
+        assertEquals(4.0, ex.spentFor("M"), 1e-9);
+        assertEquals(1, gw.bought.size(), "solo una compra: " + gw.bought);
+    }
+
+    // ---------------------------------------------------------------- ordenes pendientes
     /**
-     * El caso de la revision: cuatro incrementos de 1 $ a 0,60 $ antes producian cuatro
-     * ordenes de 3 $ (12 $). Ahora el total nunca pasa de 4 $.
+     * El caso pedido: 3 $ gastados en Si + 1 $ pendiente en No = 0 $ disponibles. Si esa
+     * orden acaba gastando 0,40 $ y se cancela el resto, vuelven a quedar 0,60 $.
      */
     @Test
-    void nuncaPasaDe4DolaresPorMercado(@TempDir Path dir) {
-        BotConfig cfg = new BotConfig(null, List.of(), 5, 95, 0, true);   // DRY_RUN
-        TradeExecutor ex = new TradeExecutor(cfg, new TradeLogger(dir.resolve("log.csv").toFile()),
-                dir.resolve("estado.json").toFile());
-        double[] fills = {500, 1_500, 3_000, 15_000, 50_000};   // cruza los cuatro tramos y sigue
-        for (double usdc : fills) {
-            ex.execute(new DetectedTrade("0xabc", "m", "tok", DetectedTrade.Side.YES, 59, usdc, "0x1"));
-        }
-        double spent = ex.committedFor("tok");
-        assertTrue(spent <= 4.0 + 1e-9, "gastado " + spent);
-        assertTrue(spent > 0, "deberia haber comprado algo en el tramo de 3 $");
+    void lasPendientesReservanYLiberanAlCerrarse(@TempDir Path dir) {
+        FakeGateway gw = new FakeGateway();
+        TradeExecutor ex = executor(dir, false, gw);
+
+        gw.buys.add(OrderGateway.Result.of("LLENADA", "o1", 30, 3.0));
+        ex.execute(buy("si", 5_000, 9));                       // tramo de 3 $: gasta 3 $
+        assertEquals(3.0, ex.spentFor("M"), 1e-9);
+
+        gw.buys.add(OrderGateway.Result.of("PENDIENTE", "o2", 0, 0));
+        ex.execute(buy("no", 15_000, 9));                      // tramo de 4 $: 1 $ en No, pendiente
+        assertEquals(3.0, ex.spentFor("M"), 1e-9);
+        assertEquals(1.0, ex.reservedForMarket("M"), 1e-9);
+
+        gw.statusAnswer = OrderGateway.Result.of("PENDIENTE", "o2", 0, 0);
+        int before = gw.bought.size();
+        ex.execute(buy("si", 1_000, 9));                       // 4 - 3 - 1 = 0: no compra
+        assertEquals(before, gw.bought.size());
+
+        gw.statusAnswer = OrderGateway.Result.of("PARCIAL", "o2", 4, 0.40);
+        ex.execute(buy("si", 1_000, 9));                       // ya cerrada: 4 - 3,40 = 0,60
+        assertEquals(0.0, ex.reservedForMarket("M"), 1e-9);
+        assertEquals(before + 1, gw.bought.size());
+        assertTrue(gw.bought.get(gw.bought.size() - 1).endsWith(":0.60"), gw.bought.toString());
+        assertEquals(4.0, ex.spentFor("M"), 1e-9);
+    }
+
+    @Test
+    void unResultadoDesconocidoSigueReservado(@TempDir Path dir) {
+        FakeGateway gw = new FakeGateway();
+        TradeExecutor ex = executor(dir, false, gw);
+        OrderGateway.Result unknown = OrderGateway.Result.of("DESCONOCIDO", "", 0, 0);
+        gw.buys.add(unknown);
+        ex.execute(buy("si", 20_000, 9));
+        assertEquals(4.0, ex.reservedForMarket("M"), 1e-9);
+        int before = gw.bought.size();
+        ex.execute(buy("no", 20_000, 9));                      // no vuelve a gastar ese presupuesto
+        assertEquals(before, gw.bought.size());
+        TradeExecutor again = executor(dir, false, gw);        // y sobrevive a un reinicio
+        assertEquals(4.0, again.reservedForMarket("M"), 1e-9);
     }
 
     @Test
     void elEstadoSobreviveAUnReinicio(@TempDir Path dir) {
-        BotConfig cfg = new BotConfig(null, List.of(), 5, 95, 0, true);
-        File state = dir.resolve("estado.json").toFile();
-        TradeLogger lg = new TradeLogger(dir.resolve("log.csv").toFile());
-        TradeExecutor a = new TradeExecutor(cfg, lg, state);
-        a.execute(new DetectedTrade("0xabc", "m", "tok", DetectedTrade.Side.YES, 9, 20_000, "0x1"));
-        double spent = a.committedFor("tok");
-        assertEquals(4.0, spent, 1e-9);
-        TradeExecutor b = new TradeExecutor(cfg, lg, state);   // "reinicio"
-        assertEquals(spent, b.committedFor("tok"), 1e-9);
-        b.execute(new DetectedTrade("0xabc", "m", "tok", DetectedTrade.Side.YES, 9, 20_000, "0x2"));
-        assertEquals(4.0, b.committedFor("tok"), 1e-9);   // no vuelve a gastar tras reiniciar
+        FakeGateway gw = new FakeGateway();
+        TradeExecutor a = executor(dir, true, gw);
+        a.execute(buy("si", 20_000, 9));
+        assertEquals(4.0, a.spentFor("M"), 1e-9);
+        TradeExecutor b = executor(dir, true, gw);
+        assertEquals(4.0, b.spentFor("M"), 1e-9);
+        b.execute(buy("si", 20_000, 9));
+        assertEquals(4.0, b.spentFor("M"), 1e-9);
+    }
+
+    @Test
+    void lasComprasDelExchangeV3VanPorV3(@TempDir Path dir) {
+        FakeGateway gw = new FakeGateway();
+        TradeExecutor ex = executor(dir, false, gw);
+        ex.execute(new DetectedTrade("0xabc", "m", "pos", DetectedTrade.Side.YES, 9, 20_000, "0x1",
+                DetectedTrade.EXCHANGE_V3));
+        assertEquals(List.of("pos:4.00:V3"), gw.bought);
+    }
+
+    // ---------------------------------------------------------------- simulacion separada del modo real
+    @Test
+    void simulacionYRealUsanArchivosDistintos() {
+        assertNotEquals(TradeExecutor.stateFileName(true), TradeExecutor.stateFileName(false));
+        assertNotEquals(TradeExecutor.csvFileName(true), TradeExecutor.csvFileName(false));
+    }
+
+    @Test
+    void unCsvDeOtraVersionNoSeMezcla(@TempDir Path dir) throws Exception {
+        File old = dir.resolve("viejo.csv").toFile();
+        Files.writeString(old.toPath(), "fecha,wallet_origen,token,precio_visto_cents\n");
+        assertThrows(IllegalStateException.class, () -> new TradeLogger(old));
     }
 }

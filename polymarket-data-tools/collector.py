@@ -63,9 +63,7 @@ def log(msg):
 
 
 def ensure_csv(path, cols):
-    if not os.path.exists(path):
-        with open(path, "w", newline="") as f:
-            csv.writer(f).writerow(cols)
+    polyapi.ensure_csv_header(path, cols)
 
 
 def append_rows(path, rows):

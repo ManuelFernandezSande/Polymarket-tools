@@ -15,7 +15,7 @@ from contextlib import redirect_stdout
 SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "place_order.py")
 
 
-def fake_sdk(response=None, raise_msg=None, calls=None, min_size="5"):
+def fake_sdk(response=None, raise_msg=None, calls=None, min_size="5", order=None, status_code=None):
     """Modulos falsos de py_clob_client_v2 y dotenv."""
     mod = types.ModuleType("py_clob_client_v2")
     types_mod = types.ModuleType("py_clob_client_v2.clob_types")
@@ -37,8 +37,13 @@ def fake_sdk(response=None, raise_msg=None, calls=None, min_size="5"):
             if calls is not None:
                 calls.append((args, order_type))
             if raise_msg:
-                raise Exception(raise_msg)
+                e = Exception(raise_msg)
+                e.status_code = status_code
+                raise e
             return response
+
+        def get_order(self, order_id):
+            return order
 
     class Obj:
         def __init__(self, *a, **kw):
@@ -120,6 +125,42 @@ class PlaceOrderTest(unittest.TestCase):
         self.assertEqual(r["status"], "ERROR")
         self.assertIn("10", r["error"])
         self.assertEqual(calls, [])
+
+    def test_orden_retrasada_queda_pendiente(self):
+        # aceptada (success, id) pero status=delayed y sin importes: NO es "sin contrapartida"
+        r = run(["tok", "BUY", "0.60", "3.00"], response={"success": True, "orderID": "o3", "status": "delayed"})
+        self.assertEqual(r["status"], "PENDIENTE")
+        self.assertEqual(r["order_id"], "o3")
+
+    def test_corte_de_red_al_enviar_es_desconocido(self):
+        r = run(["tok", "BUY", "0.60", "3.00"], raise_msg="Request exception: timed out")
+        self.assertEqual(r["status"], "DESCONOCIDO")   # pudo llegar: el bot reserva
+
+    def test_rechazo_4xx_es_error(self):
+        r = run(["tok", "BUY", "0.60", "3.00"], raise_msg="not enough balance", status_code=400)
+        self.assertEqual(r["status"], "ERROR")
+
+    def test_compra_del_v3_va_por_position_id(self):
+        calls = []
+        run(["pos", "BUY", "0.60", "3.00", "V3"], calls=calls,
+            response={"success": True, "orderID": "o4", "takingAmount": "5", "makingAmount": "3.00"})
+        self.assertEqual(getattr(calls[0][0], "position_id", None), "pos")
+        self.assertIsNone(getattr(calls[0][0], "token_id", None))
+        calls = []
+        run(["tok", "BUY", "0.60", "3.00"], calls=calls,
+            response={"success": True, "orderID": "o5", "takingAmount": "5", "makingAmount": "3.00"})
+        self.assertEqual(getattr(calls[0][0], "token_id", None), "tok")
+
+    def test_status_pendiente_parcial_y_cancelada(self):
+        r = run(["STATUS", "o3"], order={"status": "DELAYED", "size_matched": "0", "price": "0.6", "original_size": "5"})
+        self.assertEqual(r["status"], "PENDIENTE")
+        r = run(["STATUS", "o3"], order={"status": "CANCELED", "size_matched": "2", "price": "0.6", "original_size": "5"})
+        self.assertEqual(r["status"], "PARCIAL")
+        self.assertAlmostEqual(r["paid_usdc"], 1.2)
+        r = run(["STATUS", "o3"], order={"status": "CANCELED", "size_matched": "0", "price": "0.6", "original_size": "5"})
+        self.assertEqual(r["status"], "CANCELADA")
+        r = run(["STATUS", "o3"], order={"status": "MATCHED", "size_matched": "5", "price": "0.6", "original_size": "5"})
+        self.assertEqual(r["status"], "LLENADA")
 
     def test_no_vende(self):
         r = run(["tok", "SELL", "0.60", "3.00"], response={"success": True})

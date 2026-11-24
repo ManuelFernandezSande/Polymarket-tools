@@ -101,6 +101,26 @@ class PaperTraderTest(unittest.TestCase):
             self.assertTrue(self.pt.resolve_pending(pending, now=300))
         self.assertNotIn("s", pending)
 
+    def test_cada_estrategia_tiene_sus_pendientes(self):
+        a = self.pt.PENDING
+        os.environ["PAPER_OUT"] = "agresiva.csv"
+        try:
+            sys.modules.pop("paper_trader", None)
+            import paper_trader as other
+            self.assertNotEqual(a, other.PENDING)
+            self.assertTrue(other.PENDING.endswith("agresiva_pendientes.json"))
+        finally:
+            del os.environ["PAPER_OUT"]
+
+    def test_csv_de_version_anterior_no_se_mezcla(self):
+        with open(self.pt.OUT, "w", newline="") as f:
+            f.write("timestamp,slug,side\n")
+        with self.assertRaises(SystemExit):
+            self.pt.ensure_csv()
+        os.remove(self.pt.OUT)
+        self.pt.ensure_csv()          # nuevo: se crea con la cabecera actual
+        self.pt.ensure_csv()          # y se acepta al volver a arrancar
+
 
 if __name__ == "__main__":
     unittest.main()

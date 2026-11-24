@@ -54,6 +54,17 @@ class ScannerTest(unittest.TestCase):
         self.assertAlmostEqual(A.net_per_set(ev, BOOKS_CHEAP), 0.10)
         self.assertIsNone(A.net_per_set(ev, [None] + BOOKS_CHEAP[1:]))
 
+    def test_seguimiento_exige_liquidez(self):
+        # margen neto de 0,07 $ por lote pero 1 sola accion por resultado: la deteccion lo
+        # descarta por liquidez y el seguimiento tampoco debe contarlo como tiempo rentable
+        ev = event([market(fees=False), market(fees=False), market(fees=False)])
+        thin = [[(0.31, 1.0)], [(0.31, 1.0)], [(0.31, 1.0)]]
+        self.assertFalse(A.analyze(ev, thin)["holds"])
+        ok, n = A.still_actionable(ev, thin)
+        self.assertFalse(ok)
+        self.assertAlmostEqual(n, 0.07)
+        self.assertTrue(A.still_actionable(ev, BOOKS_CHEAP)[0])
+
     def test_recorre_el_libro_mientras_compense(self):
         books = [[(0.30, 10.0), (0.40, 100.0)], [(0.30, 100.0)], [(0.30, 100.0)]]
         sets, cost, fee = A.walk_books(books, [(0.0, 1.0)] * 3)

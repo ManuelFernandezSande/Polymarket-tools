@@ -93,10 +93,15 @@ CSV_HEADER = [
 
 
 def ensure_csv():
+    """Crea el CSV o exige que tenga las columnas actuales (no mezcla versiones)."""
     os.makedirs(DATA_DIR, exist_ok=True)
-    if not os.path.exists(OUT):
-        with open(OUT, "w", newline="") as f:
-            csv.writer(f).writerow(CSV_HEADER)
+    if os.path.exists(OUT) and os.path.getsize(OUT) > 0:
+        with open(OUT, newline="") as f:
+            if next(csv.reader(f), []) != list(CSV_HEADER):
+                raise SystemExit("%s tiene otras columnas (version anterior?). Renombralo o muevelo." % OUT)
+        return
+    with open(OUT, "w", newline="") as f:
+        csv.writer(f).writerow(CSV_HEADER)
 
 
 def yes_index(market):
@@ -317,6 +322,20 @@ def net_per_set(event, books):
     return 1.0 - sum(best) - sum(fee_per_share(p, *fees[i]) for i, p in enumerate(best))
 
 
+def still_actionable(event, books):
+    """
+    Una foto de seguimiento sigue contando como aprovechable solo si el margen neto es
+    positivo Y caben al menos MIN_ORDER_SHARES lotes rentables (la misma exigencia de
+    liquidez que en la deteccion). Devuelve (aprovechable, neto_por_lote o None).
+    """
+    n = net_per_set(event, books)
+    if n is None or n <= 0:
+        return False, n
+    fees = [fee_params(m) for m in event["markets"]]
+    sets, _, _ = walk_books(books, fees)
+    return sets >= MIN_ORDER_SHARES, n
+
+
 def main():
     ensure_csv()
     log("ARB SCANNER iniciado | scan cada %ds | descuadre bruto >= %.0f%%" % (
@@ -351,8 +370,9 @@ def main():
                 log("   VEREDICTO: %s" % a["verdict"])
 
                 # Persistencia del margen NETO (comisiones incluidas): se mide desde la
-                # deteccion hasta la primera foto en que deja de ser rentable, y ahi se
-                # cierra (si vuelve despues, no se suma). Solo si la oportunidad se sostiene.
+                # deteccion hasta la primera foto en que deja de ser rentable O deja de
+                # haber liquidez para una orden minima, y ahi se cierra (si vuelve despues,
+                # no se suma). Solo si la oportunidad se sostiene.
                 t0 = time.time()
                 n0 = net_per_set(ev, books)
                 min_n = max_n = n0
@@ -361,10 +381,10 @@ def main():
                     for _ in range(PERSISTENCE_TICKS):
                         time.sleep(1)
                         b2, _ = snapshot(ev, pool)
-                        n2 = net_per_set(ev, b2)
+                        ok, n2 = still_actionable(ev, b2)
                         if n2 is not None:
                             min_n, max_n = min(min_n, n2), max(max_n, n2)
-                        if n2 is None or n2 <= 0:
+                        if not ok:
                             closed = True
                             break
                         persistence = time.time() - t0

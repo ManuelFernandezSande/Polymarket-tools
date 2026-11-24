@@ -2,6 +2,7 @@ package com.polybot.executor;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.polybot.config.BotConfig;
 import com.polybot.logger.TradeLogger;
@@ -9,57 +10,89 @@ import com.polybot.model.DetectedTrade;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.BufferedReader;
 import java.io.File;
-import java.io.InputStreamReader;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Decide y ejecuta las compras que copian a las cuentas seguidas.
  *
- * - Cuanto comprar lo decide BudgetPlanner: nunca se pasa del tope por mercado, ni
- *   siquiera con el minimo de acciones por orden.
- * - Lo gastado (committed) solo aumenta con lo que se ha PAGADO de verdad (o, en modo
- *   prueba, con lo que se habria pagado). Si el envio falla, el tramo sigue abierto.
- * - Las ordenes son FAK (fill-and-kill): se llena lo que haya al precio limite y el resto
- *   se cancela. No quedan ordenes abiertas en el libro.
- * - El estado (acumulado de la cuenta seguida y lo gastado por mercado) se guarda en
- *   estado_copybot.json y se recupera al arrancar.
+ * Presupuesto POR MERCADO (el "Si" y el "No" de un mercado comparten los 4 $, sumando
+ * todas las cuentas seguidas):
+ *   disponible = tope del tramo - gastado - reservado en ordenes pendientes
+ * - gastado: lo PAGADO de verdad (o, en simulacion, lo que se habria pagado).
+ * - reservado: el importe entero de cada orden aceptada cuyo resultado aun no se conoce
+ *   (estado PENDIENTE) o que no se pudo confirmar (DESCONOCIDO). Antes de cada decision se
+ *   consulta el estado de las pendientes; al cerrarse, se suma lo pagado y se libera el resto.
+ *   Las DESCONOCIDAS no tienen forma de consultarse: siguen reservadas hasta revisarlas a
+ *   mano en el archivo de estado.
+ *
+ * Simulacion y modo real usan archivos distintos (estado y CSV), para que practicar en
+ * simulacion no consuma los tramos del modo real.
  */
 public class TradeExecutor {
 
     private static final Logger log = LoggerFactory.getLogger(TradeExecutor.class);
-    private static final String PYTHON_SCRIPT = "place_order.py";
     private static final double PRICE_TOLERANCE_CENTS = 1.0;   // pagar como mucho 1 centimo mas
-    private static final double MIN_SHARES = 5.0;              // minimo por orden de Polymarket
+    private static final double MIN_SHARES = 5.0;              // minimo por orden habitual de Polymarket
 
     private final BotConfig config;
     private final TradeLogger tradeLogger;
     private final File stateFile;
+    private final OrderGateway gateway;
+    private final MarketResolver resolver;
     private final ObjectMapper json = new ObjectMapper();
 
-    /** tokenId -> acumulado de las cuentas seguidas en ese token. */
+    /** mercado -> acumulado de las cuentas seguidas (sumando Si y No). */
     private final Map<String, Double> theirTotals = new ConcurrentHashMap<>();
-    /** tokenId -> lo que hemos gastado de verdad en ese token. */
-    private final Map<String, Double> committed = new ConcurrentHashMap<>();
+    /** mercado -> gastado de verdad. */
+    private final Map<String, Double> spent = new ConcurrentHashMap<>();
+    /** ordenes con resultado aun no conocido. */
+    private final List<Pending> pending = new ArrayList<>();
 
-    public TradeExecutor(BotConfig config) {
-        this(config, new TradeLogger(), new File("estado_copybot.json"));
+    static final class Pending {
+        String orderId;
+        String market;
+        String token;
+        double amount;
+        String status;   // PENDIENTE o DESCONOCIDO
     }
 
-    public TradeExecutor(BotConfig config, TradeLogger logger, File stateFile) {
+    /** Nombres de los archivos segun el modo. */
+    public static String stateFileName(boolean dryRun) {
+        return dryRun ? "estado_copybot_simulacion.json" : "estado_copybot.json";
+    }
+
+    public static String csvFileName(boolean dryRun) {
+        return dryRun ? "trades_log_simulacion.csv" : "trades_log.csv";
+    }
+
+    public TradeExecutor(BotConfig config) {
+        this(config, new TradeLogger(new File(csvFileName(config.isDryRun()))),
+                new File(stateFileName(config.isDryRun())), new OrderGateway.Python(), new MarketResolver.DataApi());
+    }
+
+    public TradeExecutor(BotConfig config, TradeLogger logger, File stateFile, OrderGateway gateway,
+                         MarketResolver resolver) {
         this.config = config;
         this.tradeLogger = logger;
         this.stateFile = stateFile;
+        this.gateway = gateway;
+        this.resolver = resolver;
         loadState();
         log.info(config.isDryRun()
-                ? "Modo PRUEBA (DRY_RUN=true): no se envia ninguna orden"
-                : "Modo REAL (DRY_RUN=false): se envian ordenes FAK via place_order.py");
+                ? "Modo PRUEBA (DRY_RUN=true): no se envia ninguna orden. Estado en {}"
+                : "Modo REAL (DRY_RUN=false): ordenes FAK via place_order.py. Estado en {}", stateFile.getName());
+        if (pending.stream().anyMatch(p -> p.status.equals("DESCONOCIDO"))) {
+            log.warn("Hay ordenes DESCONOCIDAS reservando presupuesto en {}: revisalas a mano en Polymarket",
+                    stateFile.getName());
+        }
     }
 
     // synchronized: varios fills pueden llegar a la vez y no queremos gastar dos veces el mismo tramo
@@ -68,19 +101,27 @@ public class TradeExecutor {
             return;
         }
         String token = trade.getTokenId();
-        double theirTotal = theirTotals.merge(token, trade.getAmountUsdc(), Double::sum);
-        double spent = committed.getOrDefault(token, 0.0);
+        String market = resolver.marketOf(token);
+        if (market == null) {
+            log.warn("Compra omitida en ...{}: no se pudo saber a que mercado pertenece el token", tail(token));
+            tradeLogger.log(trade, "", 0, 0, 0, 0, "OMITIDA: mercado desconocido", 0, 0, "");
+            return;
+        }
+        refreshPending();
 
+        double theirTotal = theirTotals.merge(market, trade.getAmountUsdc(), Double::sum);
+        double alreadySpent = spent.getOrDefault(market, 0.0);
+        double reserved = reservedFor(market);
+        double tier = BudgetPlanner.targetTotal(theirTotal);
         double limitCents = Math.min(trade.getPriceCents() + PRICE_TOLERANCE_CENTS, config.getMaxPriceCents());
         double limitPrice = Math.round(limitCents) / 100.0;   // precios de 1 centimo
-        BudgetPlanner.Plan plan = BudgetPlanner.plan(theirTotal, spent, limitPrice, MIN_SHARES);
+        BudgetPlanner.Plan plan = BudgetPlanner.plan(theirTotal, alreadySpent + reserved, limitPrice, MIN_SHARES);
         saveState();
 
         if (!plan.buy()) {
-            if (BudgetPlanner.targetTotal(theirTotal) > spent) {   // solo interesa si habia tramo por cubrir
-                log.info("Compra omitida en ...{}: {}", tail(token), plan.skipReason);
-                tradeLogger.log(trade, theirTotal, BudgetPlanner.targetTotal(theirTotal), limitPrice,
-                        0, "OMITIDA: " + plan.skipReason, 0, 0, "");
+            if (tier > alreadySpent + reserved) {   // solo interesa si habia tramo por cubrir
+                log.info("Compra omitida en mercado ...{}: {}", tail(market), plan.skipReason);
+                tradeLogger.log(trade, market, theirTotal, tier, limitPrice, 0, "OMITIDA: " + plan.skipReason, 0, 0, "");
             }
             return;
         }
@@ -90,100 +131,86 @@ public class TradeExecutor {
         log.info(config.isDryRun() ? "  COMPRA [SIMULACION]" : "  COMPRA REAL (tramo {}/{})",
                 BudgetPlanner.thresholdsCrossed(theirTotal), BudgetPlanner.THRESHOLDS.length);
         log.info("  Wallet seguida : ...{}", tail(trade.getSourceWallet()));
-        log.info("  Token          : ...{}", tail(token));
+        log.info("  Mercado        : ...{}  (token ...{}{})", tail(market), tail(token), trade.isExchangeV3() ? ", ExchangeV3" : "");
         log.info("  Precio visto   : {}c  -> limite {}c", fmt1(trade.getPriceCents()), fmt1(limitCents));
-        log.info("  Ellos          : {} $ acumulados en este token", fmt0(theirTotal));
-        log.info("  Nosotros       : {} $ ahora (llevabamos {} $, tope del tramo {} $)",
-                fmt2(plan.amountUsdc), fmt2(spent), fmt2(BudgetPlanner.targetTotal(theirTotal)));
+        log.info("  Ellos          : {} $ acumulados en este mercado", fmt0(theirTotal));
+        log.info("  Nosotros       : {} $ ahora (gastado {} $, reservado {} $, tope del tramo {} $)",
+                fmt2(plan.amountUsdc), fmt2(alreadySpent), fmt2(reserved), fmt2(tier));
         log.info("==================================================");
 
         if (config.isDryRun()) {
-            committed.merge(token, plan.amountUsdc, Double::sum);
+            spent.merge(market, plan.amountUsdc, Double::sum);
             saveState();
-            tradeLogger.log(trade, theirTotal, BudgetPlanner.targetTotal(theirTotal), limitPrice,
-                    plan.amountUsdc, "SIMULADA", plan.shares, plan.amountUsdc, "");
+            tradeLogger.log(trade, market, theirTotal, tier, limitPrice, plan.amountUsdc, "SIMULADA",
+                    plan.shares, plan.amountUsdc, "");
             return;
         }
 
-        OrderResult r = submitOrderViaPython(token, limitPrice, plan.amountUsdc);
-        if (r.paidUsdc > 0) {
-            committed.merge(token, r.paidUsdc, Double::sum);
-            saveState();
+        OrderGateway.Result r = gateway.buy(token, limitPrice, plan.amountUsdc, trade.isExchangeV3());
+        if (r.isFinal()) {
+            if (r.paidUsdc > 0) spent.merge(market, r.paidUsdc, Double::sum);
+        } else {   // PENDIENTE o DESCONOCIDO: el importe entero queda reservado
+            Pending p = new Pending();
+            p.orderId = r.orderId;
+            p.market = market;
+            p.token = token;
+            p.amount = plan.amountUsdc;
+            p.status = r.status.equals("PENDIENTE") ? "PENDIENTE" : "DESCONOCIDO";
+            pending.add(p);
         }
-        tradeLogger.log(trade, theirTotal, BudgetPlanner.targetTotal(theirTotal), limitPrice,
-                plan.amountUsdc, r.status, r.filledShares, r.paidUsdc, r.orderId);
+        saveState();
+        tradeLogger.log(trade, market, theirTotal, tier, limitPrice, plan.amountUsdc, r.status,
+                r.filledShares, r.paidUsdc, r.orderId);
         switch (r.status) {
             case "LLENADA":
                 log.info("ORDEN LLENADA: {} acciones por {} $ (id {})", fmt2(r.filledShares), fmt2(r.paidUsdc), r.orderId);
                 break;
             case "PARCIAL":
-                log.info("ORDEN LLENADA EN PARTE: {} acciones por {} $ de {} $ (id {}); el resto se cancelo",
-                        fmt2(r.filledShares), fmt2(r.paidUsdc), fmt2(plan.amountUsdc), r.orderId);
+                log.info("ORDEN LLENADA EN PARTE: {} $ de {} $ (id {}); el resto se cancelo",
+                        fmt2(r.paidUsdc), fmt2(plan.amountUsdc), r.orderId);
                 break;
             case "SIN_CONTRAPARTIDA":
-                log.info("ORDEN NO LLENADA: no habia ventas a {}c o menos; se cancelo sin gastar nada", fmt1(limitCents));
+            case "CANCELADA":
+                log.info("ORDEN NO LLENADA: nadie vendia a {}c o menos; no se gasto nada", fmt1(limitCents));
+                break;
+            case "PENDIENTE":
+                log.info("ORDEN ACEPTADA, RESULTADO PENDIENTE (id {}): {} $ reservados hasta saber cuanto se lleno",
+                        r.orderId, fmt2(plan.amountUsdc));
+                break;
+            case "DESCONOCIDO":
+                log.warn("RESULTADO DESCONOCIDO ({}): {} $ quedan reservados. Revisa la orden en Polymarket", r.error,
+                        fmt2(plan.amountUsdc));
                 break;
             default:
-                log.error("ERROR al enviar la orden ({}): {}", r.status, r.error);
+                log.error("ERROR al enviar la orden: {}", r.error);
         }
+    }
+
+    /** Consulta las ordenes pendientes; las que han terminado pasan su pago a gastado. */
+    private void refreshPending() {
+        boolean changed = false;
+        for (Iterator<Pending> it = pending.iterator(); it.hasNext(); ) {
+            Pending p = it.next();
+            if (!p.status.equals("PENDIENTE") || p.orderId == null || p.orderId.isEmpty()) continue;
+            OrderGateway.Result r = gateway.status(p.orderId);
+            if (r.isFinal() && !r.status.equals("ERROR")) {
+                if (r.paidUsdc > 0) spent.merge(p.market, Math.min(r.paidUsdc, p.amount), Double::sum);
+                log.info("Orden {} terminada ({}): {} $ gastados, {} $ liberados", p.orderId, r.status,
+                        fmt2(Math.min(r.paidUsdc, p.amount)), fmt2(p.amount - Math.min(r.paidUsdc, p.amount)));
+                it.remove();
+                changed = true;
+            }
+        }
+        if (changed) saveState();
+    }
+
+    private double reservedFor(String market) {
+        return pending.stream().filter(p -> p.market.equals(market)).mapToDouble(p -> p.amount).sum();
     }
 
     private boolean passesFilters(DetectedTrade trade) {
         double price = trade.getPriceCents();
         return price >= config.getMinPriceCents() && price <= config.getMaxPriceCents() && trade.getAmountUsdc() > 0;
-    }
-
-    // ---------------------------------------------------------------- envio
-    static final class OrderResult {
-        String status = "ERROR";
-        String orderId = "";
-        String error = "";
-        double filledShares = 0;
-        double paidUsdc = 0;
-    }
-
-    /** Llama a place_order.py y lee su respuesta JSON (una linea). */
-    private OrderResult submitOrderViaPython(String tokenId, double limitPrice, double amountUsdc) {
-        OrderResult r = new OrderResult();
-        try {
-            ProcessBuilder pb = new ProcessBuilder(
-                    pythonCommand(), PYTHON_SCRIPT, tokenId, "BUY",
-                    String.format(java.util.Locale.US, "%.2f", limitPrice),
-                    String.format(java.util.Locale.US, "%.2f", amountUsdc));
-            pb.directory(new File(System.getProperty("user.dir")));
-            pb.redirectErrorStream(true);
-            Process process = pb.start();
-            StringBuilder out = new StringBuilder();
-            try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    out.append(line).append('\n');
-                }
-            }
-            process.waitFor();
-            String lastLine = lastNonEmptyLine(out.toString());
-            JsonNode node = json.readTree(lastLine);
-            r.status = node.path("status").asText("ERROR");
-            r.orderId = node.path("order_id").asText("");
-            r.filledShares = node.path("filled_shares").asDouble(0);
-            r.paidUsdc = node.path("paid_usdc").asDouble(0);
-            r.error = node.path("error").asText("");
-        } catch (Exception e) {
-            r.status = "ERROR";
-            r.error = e.getMessage();
-        }
-        return r;
-    }
-
-    private static String pythonCommand() {
-        String p = System.getenv("PYTHON");
-        return (p != null && !p.isBlank()) ? p : "python";
-    }
-
-    private static String lastNonEmptyLine(String s) {
-        String[] lines = s.trim().split("\n");
-        return lines.length == 0 ? "{}" : lines[lines.length - 1].trim();
     }
 
     // ---------------------------------------------------------------- estado
@@ -193,12 +220,23 @@ public class TradeExecutor {
         }
         try {
             JsonNode root = json.readTree(stateFile);
-            for (Iterator<Map.Entry<String, JsonNode>> it = root.fields(); it.hasNext(); ) {
+            JsonNode markets = root.path("markets");
+            for (Iterator<Map.Entry<String, JsonNode>> it = markets.fields(); it.hasNext(); ) {
                 Map.Entry<String, JsonNode> e = it.next();
                 theirTotals.put(e.getKey(), e.getValue().path("their_total").asDouble(0));
-                committed.put(e.getKey(), e.getValue().path("committed").asDouble(0));
+                spent.put(e.getKey(), e.getValue().path("spent").asDouble(0));
             }
-            log.info("Estado recuperado de {}: {} mercados", stateFile.getName(), theirTotals.size());
+            for (JsonNode n : root.path("pending")) {
+                Pending p = new Pending();
+                p.orderId = n.path("order_id").asText("");
+                p.market = n.path("market").asText("");
+                p.token = n.path("token").asText("");
+                p.amount = n.path("amount").asDouble(0);
+                p.status = n.path("status").asText("DESCONOCIDO");
+                pending.add(p);
+            }
+            log.info("Estado recuperado de {}: {} mercados, {} ordenes sin resultado", stateFile.getName(),
+                    theirTotals.size(), pending.size());
         } catch (Exception e) {
             throw new IllegalStateException("No se pudo leer " + stateFile + ": " + e.getMessage()
                     + ". Corrigelo o borralo a mano (se perderia lo acumulado).", e);
@@ -208,10 +246,20 @@ public class TradeExecutor {
     private void saveState() {
         try {
             ObjectNode root = json.createObjectNode();
-            for (String token : theirTotals.keySet()) {
-                ObjectNode n = root.putObject(token);
-                n.put("their_total", theirTotals.getOrDefault(token, 0.0));
-                n.put("committed", committed.getOrDefault(token, 0.0));
+            ObjectNode markets = root.putObject("markets");
+            for (String m : theirTotals.keySet()) {
+                ObjectNode n = markets.putObject(m);
+                n.put("their_total", theirTotals.getOrDefault(m, 0.0));
+                n.put("spent", spent.getOrDefault(m, 0.0));
+            }
+            ArrayNode arr = root.putArray("pending");
+            for (Pending p : pending) {
+                ObjectNode n = arr.addObject();
+                n.put("order_id", p.orderId);
+                n.put("market", p.market);
+                n.put("token", p.token);
+                n.put("amount", p.amount);
+                n.put("status", p.status);
             }
             File tmp = new File(stateFile.getPath() + ".tmp");
             json.writerWithDefaultPrettyPrinter().writeValue(tmp, root);
@@ -222,9 +270,13 @@ public class TradeExecutor {
         }
     }
 
-    /** Para los tests: lo gastado en un token. */
-    double committedFor(String token) {
-        return committed.getOrDefault(token, 0.0);
+    // ---------------------------------------------------------------- para los tests
+    double spentFor(String market) {
+        return spent.getOrDefault(market, 0.0);
+    }
+
+    double reservedForMarket(String market) {
+        return reservedFor(market);
     }
 
     // ---------------------------------------------------------------- formato
@@ -232,7 +284,7 @@ public class TradeExecutor {
         return s == null ? "?" : (s.length() > 8 ? s.substring(s.length() - 8) : s);
     }
 
-    private static String fmt0(double x) { return String.format(java.util.Locale.US, "%.0f", x); }
-    private static String fmt1(double x) { return String.format(java.util.Locale.US, "%.1f", x); }
-    private static String fmt2(double x) { return String.format(java.util.Locale.US, "%.2f", x); }
+    private static String fmt0(double x) { return String.format(Locale.US, "%.0f", x); }
+    private static String fmt1(double x) { return String.format(Locale.US, "%.1f", x); }
+    private static String fmt2(double x) { return String.format(Locale.US, "%.2f", x); }
 }

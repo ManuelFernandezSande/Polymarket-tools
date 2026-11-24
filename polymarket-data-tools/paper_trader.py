@@ -13,7 +13,8 @@ la resolucion OFICIAL y apunta el resultado.
   mercado cobra pero no publica la tarifa, la fila queda como "comision_desconocida" y
   sin beneficio calculado.
 - Ganador: solo de la resolucion oficial (Data API v2 /resolutions). Mientras no la
-  haya, la decision queda pendiente en data/paper_pendientes.json, tambien tras reiniciar.
+  haya, la decision queda pendiente en data/<PAPER_OUT sin .csv>_pendientes.json (por
+  defecto paper_trades_pendientes.json), tambien tras reiniciar.
 
 La estrategia incluida es **momentum en mercados crypto de 5 min**: compara el precio
 del resultado UP al principio del mercado con el de DECISION_SECS antes del cierre y
@@ -37,7 +38,10 @@ load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 DATA_DIR = os.environ.get("DATA_DIR", "./data")
 OUT = os.path.join(DATA_DIR, os.environ.get("PAPER_OUT", "paper_trades.csv"))
 LOG = os.path.join(DATA_DIR, os.environ.get("PAPER_LOG", "paper.log"))
-PENDING = os.path.join(DATA_DIR, "paper_pendientes.json")
+# pendientes propios de cada simulador: se derivan del CSV de salida (PAPER_OUT), asi dos
+# estrategias con distinto PAPER_OUT no se pisan aunque compartan DATA_DIR
+PENDING = os.path.join(DATA_DIR, os.environ.get(
+    "PAPER_PENDING", os.path.splitext(os.path.basename(OUT))[0] + "_pendientes.json"))
 
 BET_USDC = float(os.environ.get("PAPER_BET_USDC", "5.00"))
 DECISION_SECS = int(os.environ.get("PAPER_DECISION_SECS", "115"))
@@ -65,10 +69,7 @@ def log(m):
 
 
 def ensure_csv():
-    os.makedirs(DATA_DIR, exist_ok=True)
-    if not os.path.exists(OUT):
-        with open(OUT, "w", newline="") as f:
-            csv.writer(f).writerow(COLS)
+    polyapi.ensure_csv_header(OUT, COLS)
 
 
 def load_pending():
