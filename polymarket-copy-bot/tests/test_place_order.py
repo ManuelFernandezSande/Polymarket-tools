@@ -132,6 +132,18 @@ class PlaceOrderTest(unittest.TestCase):
         self.assertEqual(r["status"], "PENDIENTE")
         self.assertEqual(r["order_id"], "o3")
 
+    def test_respuesta_vacia_es_desconocido(self):
+        self.assertEqual(run(["tok", "BUY", "0.60", "3.00"], response={})["status"], "DESCONOCIDO")
+        self.assertEqual(run(["tok", "BUY", "0.60", "3.00"], response=None)["status"], "DESCONOCIDO")
+
+    def test_aceptada_sin_id_es_desconocido(self):
+        r = run(["tok", "BUY", "0.60", "3.00"], response={"success": True, "status": "delayed"})
+        self.assertEqual(r["status"], "DESCONOCIDO")
+
+    def test_aceptada_con_id_y_sin_importes_se_consulta(self):
+        r = run(["tok", "BUY", "0.60", "3.00"], response={"success": True, "orderID": "o9"})
+        self.assertEqual(r["status"], "PENDIENTE")
+
     def test_corte_de_red_al_enviar_es_desconocido(self):
         r = run(["tok", "BUY", "0.60", "3.00"], raise_msg="Request exception: timed out")
         self.assertEqual(r["status"], "DESCONOCIDO")   # pudo llegar: el bot reserva

@@ -105,20 +105,22 @@ def buy(token_id, limit, amount, v3):
         # corte de red, error 5xx...: la orden pudo llegar. El bot reserva el importe.
         out("DESCONOCIDO", error=msg[:300])
 
-    if not isinstance(resp, dict):
-        out("ERROR", error="respuesta inesperada: %s" % str(resp)[:300])
+    if not isinstance(resp, dict) or not resp:
+        # la orden se envio y no sabemos que paso: el bot debe reservar, no liberar
+        out("DESCONOCIDO", error="respuesta vacia o inesperada: %s" % str(resp)[:280])
     order_id = str(resp.get("orderID") or resp.get("orderId") or "")
     if not resp.get("success", True) or resp.get("errorMsg"):
         out("ERROR", order_id, error=str(resp.get("errorMsg") or resp)[:300])
     shares = float(resp.get("takingAmount") or 0)   # acciones recibidas
     paid = float(resp.get("makingAmount") or 0)     # USDC pagados
     state = str(resp.get("status") or "").lower()
-    if state in PENDING_STATES and order_id:
-        out("PENDIENTE", order_id, shares, paid)     # aceptada, el resultado llega despues
-    if shares <= 0 or paid <= 0:
-        if state == "matched" and order_id:
-            out("PENDIENTE", order_id)               # dice matched pero sin importes: no fiarse, consultar
-        out("SIN_CONTRAPARTIDA", order_id)
+    if state in PENDING_STATES or shares <= 0 or paid <= 0:
+        # aceptada pero sin importes (delayed, live, unmatched, o matched sin cifras): hay que
+        # consultarla. Sin id no se puede consultar: DESCONOCIDO, con el importe reservado.
+        # "Sin contrapartida" solo sale del rechazo explicito "no orders found to match".
+        if order_id:
+            out("PENDIENTE", order_id, shares, paid)
+        out("DESCONOCIDO", error="aceptada sin id de orden ni importes: %s" % str(resp)[:250])
     out("LLENADA" if paid >= amount - 0.01 else "PARCIAL", order_id, shares, paid)
 
 

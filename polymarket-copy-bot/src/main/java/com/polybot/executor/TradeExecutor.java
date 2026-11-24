@@ -41,6 +41,7 @@ public class TradeExecutor {
     private static final Logger log = LoggerFactory.getLogger(TradeExecutor.class);
     private static final double PRICE_TOLERANCE_CENTS = 1.0;   // pagar como mucho 1 centimo mas
     private static final double MIN_SHARES = 5.0;              // minimo por orden habitual de Polymarket
+    private static final int STATE_FORMAT = 2;                 // 2: presupuesto por mercado + reservas
 
     private final BotConfig config;
     private final TradeLogger tradeLogger;
@@ -56,7 +57,7 @@ public class TradeExecutor {
     /** ordenes con resultado aun no conocido. */
     private final List<Pending> pending = new ArrayList<>();
 
-    static final class Pending {
+    static final class Pending {   // status: ENVIANDO (solo en memoria/disco durante el envio), PENDIENTE o DESCONOCIDO
         String orderId;
         String market;
         String token;
@@ -146,19 +147,34 @@ public class TradeExecutor {
             return;
         }
 
+        // La reserva se guarda en disco ANTES de enviar: si el proceso muere entre el envio
+        // y la respuesta, al arrancar queda como DESCONOCIDO y no se reutiliza ese dinero.
+        Pending p = new Pending();
+        p.orderId = "";
+        p.market = market;
+        p.token = token;
+        p.amount = plan.amountUsdc;
+        p.status = "ENVIANDO";
+        pending.add(p);
+        if (!saveState()) {
+            pending.remove(p);
+            log.error("Compra NO enviada: no se pudo guardar la reserva en {}", stateFile);
+            tradeLogger.log(trade, market, theirTotal, tier, limitPrice, plan.amountUsdc,
+                    "OMITIDA: no se pudo guardar el estado", 0, 0, "");
+            return;
+        }
+
         OrderGateway.Result r = gateway.buy(token, limitPrice, plan.amountUsdc, trade.isExchangeV3());
         if (r.isFinal()) {
+            pending.remove(p);
             if (r.paidUsdc > 0) spent.merge(market, r.paidUsdc, Double::sum);
-        } else {   // PENDIENTE o DESCONOCIDO: el importe entero queda reservado
-            Pending p = new Pending();
-            p.orderId = r.orderId;
-            p.market = market;
-            p.token = token;
-            p.amount = plan.amountUsdc;
-            p.status = r.status.equals("PENDIENTE") ? "PENDIENTE" : "DESCONOCIDO";
-            pending.add(p);
+        } else {   // PENDIENTE (con id) o DESCONOCIDO: el importe entero sigue reservado
+            p.orderId = r.orderId == null ? "" : r.orderId;
+            p.status = r.status.equals("PENDIENTE") && !p.orderId.isEmpty() ? "PENDIENTE" : "DESCONOCIDO";
         }
-        saveState();
+        if (!saveState()) {
+            log.error("No se pudo guardar el resultado de la orden en {}: revisa el estado a mano", stateFile);
+        }
         tradeLogger.log(trade, market, theirTotal, tier, limitPrice, plan.amountUsdc, r.status,
                 r.filledShares, r.paidUsdc, r.orderId);
         switch (r.status) {
@@ -220,6 +236,11 @@ public class TradeExecutor {
         }
         try {
             JsonNode root = json.readTree(stateFile);
+            if (root == null || root.path("formato").asInt(0) != STATE_FORMAT) {
+                throw new IllegalStateException("formato antiguo o desconocido (la version anterior contaba el "
+                        + "presupuesto por token, no por mercado). Revisa en Polymarket lo gastado, apartalo "
+                        + "(renombralo) y vuelve a arrancar: el bot empezara de cero");
+            }
             JsonNode markets = root.path("markets");
             for (Iterator<Map.Entry<String, JsonNode>> it = markets.fields(); it.hasNext(); ) {
                 Map.Entry<String, JsonNode> e = it.next();
@@ -233,6 +254,7 @@ public class TradeExecutor {
                 p.token = n.path("token").asText("");
                 p.amount = n.path("amount").asDouble(0);
                 p.status = n.path("status").asText("DESCONOCIDO");
+                if (!p.status.equals("PENDIENTE")) p.status = "DESCONOCIDO";   // p. ej. murio ENVIANDO
                 pending.add(p);
             }
             log.info("Estado recuperado de {}: {} mercados, {} ordenes sin resultado", stateFile.getName(),
@@ -243,9 +265,11 @@ public class TradeExecutor {
         }
     }
 
-    private void saveState() {
+    /** Guarda el estado de forma atomica. Devuelve false si no se pudo. */
+    private boolean saveState() {
         try {
             ObjectNode root = json.createObjectNode();
+            root.put("formato", STATE_FORMAT);
             ObjectNode markets = root.putObject("markets");
             for (String m : theirTotals.keySet()) {
                 ObjectNode n = markets.putObject(m);
@@ -265,8 +289,10 @@ public class TradeExecutor {
             json.writerWithDefaultPrettyPrinter().writeValue(tmp, root);
             Files.move(tmp.toPath(), stateFile.toPath(), StandardCopyOption.REPLACE_EXISTING,
                     StandardCopyOption.ATOMIC_MOVE);
+            return true;
         } catch (Exception e) {
             log.error("No se pudo guardar el estado en {}: {}", stateFile, e.getMessage());
+            return false;
         }
     }
 

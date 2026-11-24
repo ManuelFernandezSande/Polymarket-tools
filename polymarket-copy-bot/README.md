@@ -35,7 +35,7 @@ No copia el importe de la otra persona, que podría ser de miles de dólares. Aj
 - **El mínimo de acciones nunca hace pasar del tope.** Polymarket exige un mínimo de acciones por orden (5 en la mayoría de mercados). Si a ese precio el mínimo cuesta más de lo que queda del tramo, el bot **no compra** y lo apunta como `OMITIDA`. Por ejemplo, a 0,60 $, 5 acciones cuestan 3 $: con 1 $ de tramo no compra; al llegar al tramo de 3 $ compra 3 $.
 - **Solo cuenta lo pagado de verdad.** Si una orden no se llena (nadie vende a ese precio) o Polymarket la rechaza, el tramo sigue abierto y se intentará con la siguiente compra de la cuenta seguida.
 - **Órdenes con resultado pendiente.** En algunos mercados Polymarket acepta la orden y da el resultado después (estado `delayed`). El bot reserva el importe entero, consulta la orden antes de cada nueva decisión y, cuando termina, suma lo pagado y libera el resto.
-- **Si se pierde la respuesta al enviar** (corte de red, error del servidor), la orden pudo llegar: queda como `DESCONOCIDO` y su importe sigue reservado, también tras reiniciar. Tienes que revisarla a mano en Polymarket y, si no llegó, quitarla de `pending` en el archivo de estado.
+- **La reserva se guarda en disco antes de enviar** (si no se puede guardar, no se envía). Así, **si se pierde la respuesta** (corte de red, error del servidor, respuesta vacía o sin identificador de orden) **o el bot se cierra justo al enviar**, la orden pudo llegar: queda como `DESCONOCIDO` y su importe sigue reservado, también tras reiniciar. Tienes que revisarla a mano en Polymarket y, si no llegó, quitarla de `pending` en el archivo de estado.
 - **Pagará como mucho 1 céntimo más** que el precio que pagó la cuenta seguida, y nunca más que `MAX_PRICE_CENTS`.
 - **Si dos cuentas que sigues compran lo mismo**, se suma lo que llevan entre las dos (los tramos se alcanzan antes), pero el tope sigue siendo 4 $.
 - **Recuerda lo acumulado y lo pendiente tras un reinicio** (archivo `estado_copybot.json`). La simulación usa archivos propios (`estado_copybot_simulacion.json` y `trades_log_simulacion.csv`), así que practicar en `DRY_RUN=true` no consume los tramos del modo real.
@@ -81,7 +81,7 @@ java -jar target/polymarket-copy-bot-1.0.0.jar --test
 
 Una fila por decisión, separando lo **solicitado** de lo **ejecutado**: mercado, token y exchange, precio visto y precio límite, lo que lleva la cuenta seguida en el mercado, el tope del tramo, el importe solicitado, el **estado** (`SIMULADA`, `LLENADA`, `PARCIAL`, `SIN_CONTRAPARTIDA`, `CANCELADA`, `PENDIENTE`, `DESCONOCIDO`, `ERROR` u `OMITIDA: motivo`), las acciones llenadas, lo **pagado** y el identificador de la orden. Una fila `PENDIENTE` no se reescribe al cerrarse la orden: el resultado final aparece en el log y en el archivo de estado.
 
-Si tienes un `trades_log.csv` de una versión anterior, el bot no arranca para no mezclar columnas: renómbralo o muévelo.
+Si tienes un `trades_log.csv` de una versión anterior, el bot no arranca para no mezclar columnas: renómbralo o muévelo. Lo mismo con un `estado_copybot.json` antiguo (contaba el presupuesto por token, no por mercado): el bot no lo lee como si estuviera vacío, sino que se niega a arrancar. Revisa en Polymarket lo que llevas gastado, aparta ese archivo y arranca de cero.
 
 ## Cómo elegir a quién copiar
 

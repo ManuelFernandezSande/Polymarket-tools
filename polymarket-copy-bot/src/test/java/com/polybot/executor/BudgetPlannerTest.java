@@ -20,7 +20,7 @@ class BudgetPlannerTest {
 
     // ---------------------------------------------------------------- utilidades
     /** Ordenes simuladas: respuestas de compra y de consulta preparadas de antemano. */
-    static final class FakeGateway implements OrderGateway {
+    static class FakeGateway implements OrderGateway {
         final Deque<Result> buys = new ArrayDeque<>();
         Result statusAnswer = Result.of("PENDIENTE", "", 0, 0);
         final List<String> bought = new ArrayList<>();   // "token:importe"
@@ -154,6 +154,41 @@ class BudgetPlannerTest {
         ex.execute(new DetectedTrade("0xabc", "m", "pos", DetectedTrade.Side.YES, 9, 20_000, "0x1",
                 DetectedTrade.EXCHANGE_V3));
         assertEquals(List.of("pos:4.00:V3"), gw.bought);
+    }
+
+    @Test
+    void siElProcesoMuereAlEnviarLaReservaYaEstaEnDisco(@TempDir Path dir) {
+        FakeGateway dies = new FakeGateway() {
+            @Override
+            public Result buy(String tokenId, double limitPrice, double amountUsdc, boolean v3) {
+                throw new RuntimeException("el proceso muere aqui, con la orden ya enviada");
+            }
+        };
+        TradeExecutor ex = executor(dir, false, dies);
+        assertThrows(RuntimeException.class, () -> ex.execute(buy("si", 20_000, 9)));
+        FakeGateway gw = new FakeGateway();
+        TradeExecutor again = executor(dir, false, gw);           // "reinicio"
+        assertEquals(4.0, again.reservedForMarket("M"), 1e-9);    // queda como DESCONOCIDO
+        again.execute(buy("no", 20_000, 9));
+        assertTrue(gw.bought.isEmpty(), "no reutiliza ese presupuesto: " + gw.bought);
+    }
+
+    @Test
+    void siNoSePuedeGuardarLaReservaNoSeEnvia(@TempDir Path dir) {
+        FakeGateway gw = new FakeGateway();
+        BotConfig cfg = new BotConfig(null, List.of(), 5, 95, 0, false);
+        TradeExecutor ex = new TradeExecutor(cfg, new TradeLogger(dir.resolve("log.csv").toFile()),
+                dir.resolve("no-existe").resolve("estado.json").toFile(), gw, ONE_MARKET);
+        ex.execute(buy("si", 20_000, 9));
+        assertTrue(gw.bought.isEmpty());
+        assertEquals(0.0, ex.reservedForMarket("M"), 1e-9);
+    }
+
+    @Test
+    void unEstadoDeLaVersionAnteriorNoSeLeeComoVacio(@TempDir Path dir) throws Exception {
+        // formato anterior: por token, sin "formato"
+        Files.writeString(dir.resolve("estado.json"), "{\"123\": {\"their_total\": 25000, \"committed\": 4.0}}");
+        assertThrows(IllegalStateException.class, () -> executor(dir, false, new FakeGateway()));
     }
 
     // ---------------------------------------------------------------- simulacion separada del modo real
