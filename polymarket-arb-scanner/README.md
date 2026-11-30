@@ -55,8 +55,6 @@ Hay una trampa más sutil: **el resultado "Otro"**. Muchas votaciones (eleccione
 
 ## Lo que descubrí usándolo (importante)
 
-Lo monté con la esperanza de encontrar dinero fácil. La realidad fue menos bonita y conviene que la sepas antes de ilusionarte:
-
 **Encontrar la oportunidad es la parte fácil. Aprovecharla es donde se pierde casi todo el dinero teórico.** Estos son los problemas reales:
 
 - **Te quedas a medias.** Tienes que comprar todos los candidatos a la vez. Si compras unos y los otros se te escapan, ya no tienes la jugada segura, tienes una apuesta normal.
