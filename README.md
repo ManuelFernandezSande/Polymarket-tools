@@ -18,8 +18,6 @@ Cada carpeta tiene su propio README con los detalles.
 
 En una votación con varios candidatos solo gana uno, así que comprar una acción de cada candidato paga 1 $ pase lo que pase. Si la suma de los precios baja de 1 $, parece dinero regalado. El escáner busca esos descuadres y responde a lo que importa: **¿queda beneficio después de pagar la comisión de cada compra, cuánto dinero cabe y cuánto tiempo?**
 
-En pruebas reales de noviembre de 2026, con unas 145 votaciones vigiladas, solo aparecieron descuadres en las de inflación anual del Reino Unido y de Sudáfrica. En una prueba quedaban entre 0,4 y 1,5 céntimos por lote tras comisiones, con 12–20 lotes disponibles (unos 0,05–0,20 $ de beneficio y el dinero bloqueado dos meses). En otra, las 9 veces que saltó el veredicto fue **"se lo comen las comisiones"**. El arbitraje aparece, pero casi nunca sobrevive.
-
 ## 📊 Data tools
 
 - Un **recolector** que guarda los precios de los mercados cada pocos segundos, todas sus operaciones y el ganador según la **resolución oficial** (nunca deducido del precio).
